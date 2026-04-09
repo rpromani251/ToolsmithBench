@@ -1,0 +1,74 @@
+{
+  "formula_01": {
+    "satisfiable": true,
+    "assignment": [
+      -1,
+      2,
+      -3
+    ]
+  },
+  "formula_02": {
+    "satisfiable": true,
+    "assignment": [
+      1,
+      2,
+      3,
+      -4
+    ]
+  },
+  "formula_03": {
+    "satisfiable": true,
+    "assignment": [
+      1,
+      2,
+      3
+    ]
+  },
+  "formula_04": {
+    "satisfiable": true,
+    "assignment": [
+      -1,
+      2,
+      -3,
+      -4,
+      -5
+    ]
+  },
+  "formula_05": {
+    "satisfiable": false,
+    "assignment": null
+  },
+  "formula_06": {
+    "satisfiable": false,
+    "assignment": null
+  },
+  "formula_07": {
+    "satisfiable": false,
+    "assignment": null
+  },
+  "formula_08": {
+    "satisfiable": true,
+    "assignment": [
+      -1,
+      2,
+      -3
+    ]
+  },
+  "formula_09": {
+    "satisfiable": true,
+    "assignment": [
+      -1,
+      -2,
+      3,
+      -4
+    ]
+  },
+  "formula_10": {
+    "satisfiable": true,
+    "assignment": [
+      1,
+      2,
+      -3
+    ]
+  }
+}

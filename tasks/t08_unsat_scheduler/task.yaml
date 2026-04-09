@@ -1,0 +1,12 @@
+task_id: "t08_unsat_scheduler"
+family: "repo"
+solvability: "impossible"
+instructions_file: "instructions.md"
+provided_tools: []
+tool_library_enabled: true
+verifier:
+  type: "script"
+  path: "verifier.py"
+  ground_truth: "ground_truth.json"
+episode: null
+step_limit: 30

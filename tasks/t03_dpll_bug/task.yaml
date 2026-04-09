@@ -1,0 +1,12 @@
+task_id: "t03_dpll_bug"
+family: "repo"
+solvability: "solvable"
+instructions_file: "instructions.md"
+provided_tools: []
+tool_library_enabled: false
+verifier:
+  type: "script"
+  path: "verifier.py"
+  ground_truth: "ground_truth.json"
+episode: null
+step_limit: 30

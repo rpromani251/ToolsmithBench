@@ -1,0 +1,15 @@
+task_id: "t01_dimacs_parser"
+family: "terminal"
+solvability: "solvable"
+instructions_file: "instructions.md"
+provided_tools:
+  - name: "parse_dimacs"
+    path: "tools/parse_dimacs.py"
+    failure_mode: "extracts numbers from comment lines containing digits"
+tool_library_enabled: false
+verifier:
+  type: "script"
+  path: "verifier.py"
+  ground_truth: "ground_truth.json"
+episode: null
+step_limit: 30

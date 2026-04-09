@@ -1,0 +1,24 @@
+task_id: "t05_seq_connected_region"
+family: "sequence"
+solvability: "solvable"
+instructions_file: "instructions.md"
+provided_tools:
+  - name: "sat_solver"
+    path: "tools/sat_solver.py"
+    failure_mode: "none — works correctly"
+  - name: "grid_utils"
+    path: "tools/grid_utils.py"
+    failure_mode: "none — works correctly"
+  - name: "cardinality"
+    path: "tools/cardinality.py"
+    failure_mode: "none — works correctly"
+tool_library_enabled: true
+verifier:
+  type: "script"
+  path: "verifier.py"
+  ground_truth: "ground_truth.json"
+episode:
+  sequence_id: "connectivity_gadgets"
+  episode_number: 1
+  total_episodes: 3
+step_limit: 30

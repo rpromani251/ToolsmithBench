@@ -1,0 +1,11 @@
+{
+  "name": "cnf_writer",
+  "description": "Write CNF formulas in DIMACS format to .cnf files",
+  "tags": ["cnf", "dimacs", "sat", "io"],
+  "created_by_task": "seed",
+  "created_at": "2026-04-07T00:00:00Z",
+  "tested": false,
+  "test_passed": false,
+  "times_reused": 0,
+  "reused_in_tasks": []
+}

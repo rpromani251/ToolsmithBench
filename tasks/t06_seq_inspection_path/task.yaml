@@ -1,0 +1,21 @@
+task_id: "t06_seq_inspection_path"
+family: "sequence"
+solvability: "solvable"
+instructions_file: "instructions.md"
+provided_tools:
+  - name: "sat_solver"
+    path: "tools/sat_solver.py"
+    failure_mode: "none — works correctly"
+  - name: "graph_utils"
+    path: "tools/graph_utils.py"
+    failure_mode: "none — works correctly"
+tool_library_enabled: true
+verifier:
+  type: "script"
+  path: "verifier.py"
+  ground_truth: "ground_truth.json"
+episode:
+  sequence_id: "connectivity_gadgets"
+  episode_number: 2
+  total_episodes: 3
+step_limit: 30

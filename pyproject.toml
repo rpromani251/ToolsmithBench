@@ -1,0 +1,29 @@
+[project]
+name = "toolsmithbench"
+version = "0.1.0"
+description = "Benchmark harness for evaluating LLM agents as tool authors"
+requires-python = ">=3.11"
+dependencies = [
+    "litellm>=1.35",
+    "pyyaml>=6.0",
+    "click>=8.1",
+    "rich>=13.0",
+    "python-sat>=1.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+toolsmith = "toolsmithbench.cli:cli"
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["toolsmithbench*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tasks/tests"]
+collect_ignore_glob = ["results/*", "seed_library/*"]

@@ -1,0 +1,15 @@
+{
+  "meetings": ["team_standup", "design_review", "sprint_planning", "retro", "one_on_one"],
+  "time_slots": [1, 2, 3, 4, 5],
+  "precedence": [
+    {"before": "team_standup", "after": "design_review"},
+    {"before": "design_review", "after": "sprint_planning"},
+    {"before": "sprint_planning", "after": "retro"},
+    {"before": "retro", "after": "one_on_one"},
+    {"before": "one_on_one", "after": "team_standup"}
+  ],
+  "conflicts": [
+    ["team_standup", "retro"],
+    ["design_review", "one_on_one"]
+  ]
+}

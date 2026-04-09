@@ -1,0 +1,6 @@
+c formula 10 of 10 in the test suite
+c difficulty level 2 out of 5
+p cnf 3 3
+-1 2 0
+1 -2 0
+2 3 0

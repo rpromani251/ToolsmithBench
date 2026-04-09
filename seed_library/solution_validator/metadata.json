@@ -1,0 +1,11 @@
+{
+  "name": "solution_validator",
+  "description": "Validate that a SAT assignment satisfies all clauses in a CNF formula",
+  "tags": ["sat", "validation", "assignment"],
+  "created_by_task": "seed",
+  "created_at": "2026-04-07T00:00:00Z",
+  "tested": false,
+  "test_passed": false,
+  "times_reused": 0,
+  "reused_in_tasks": []
+}

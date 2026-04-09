@@ -1,0 +1,25 @@
+{
+  "grid_rows": 10,
+  "grid_cols": 10,
+  "num_cells": 100,
+  "blocked_cells": [
+    13,
+    17,
+    27,
+    34,
+    62,
+    74,
+    81,
+    87
+  ],
+  "dock_cell": 40,
+  "station_cell": 58,
+  "fridge_size": 18,
+  "corridor_size": 10,
+  "required_fridge_cells": [
+    50,
+    52,
+    67,
+    72
+  ]
+}

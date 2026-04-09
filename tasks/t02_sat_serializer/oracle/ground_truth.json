@@ -1,0 +1,37 @@
+{
+  "f01": {
+    "satisfiable": true,
+    "assignment": {
+      "1": false,
+      "2": true,
+      "3": false
+    }
+  },
+  "f02": {
+    "satisfiable": false,
+    "assignment": null
+  },
+  "f03": {
+    "satisfiable": true,
+    "assignment": {
+      "1": true,
+      "2": false,
+      "3": false,
+      "4": false
+    }
+  },
+  "f04": {
+    "satisfiable": false,
+    "assignment": null
+  },
+  "f05": {
+    "satisfiable": true,
+    "assignment": {
+      "1": true,
+      "2": true,
+      "3": false,
+      "4": false,
+      "5": false
+    }
+  }
+}

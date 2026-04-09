@@ -1,0 +1,5 @@
+{
+  "bug_type": "backtracking_contamination",
+  "bug_location": "dpll.py:_dpll:True_branch",
+  "description": "True branch modifies assignment dict in place instead of copying. When True branch fails, stale assignments contaminate the False branch, causing false UNSAT on formulas requiring multi-variable backtracking."
+}
