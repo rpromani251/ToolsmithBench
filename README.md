@@ -233,6 +233,7 @@ Inspiration persistence > No persistence > Composition persistence
 - **Gemini ceiling**: Gemini 3.1 Pro near ceiling on sequence tasks — need harder instances.
 - **Docker isolation**: Uses tempdir copies, not containers. `Environment` ABC is Docker-ready.
 - **Composition debugging**: When SAT composition fails, agents can't diagnose variable-mapping bugs.
+- **t08 results predate removing bug-labelling comments** from the agent's workspace file (`scheduler.py`); re-run pending.
 
 ## Output Format
 
