@@ -1,8 +1,6 @@
 """Tests for the rewritten ToolLibrary — covers all 6 spec features."""
 
 import json
-import tempfile
-from pathlib import Path
 
 import pytest
 

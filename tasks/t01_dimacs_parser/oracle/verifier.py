@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 
@@ -34,7 +33,7 @@ def verify(workspace: Path, ground_truth_path: Path) -> dict:
             checks.append({
                 "name": f"{formula_id}_present",
                 "passed": False,
-                "detail": f"Missing from output",
+                "detail": "Missing from output",
             })
             continue
 

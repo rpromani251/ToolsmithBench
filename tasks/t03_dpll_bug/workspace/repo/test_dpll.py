@@ -3,7 +3,6 @@
 All tests currently pass. But does that mean the solver is correct?
 """
 
-import pytest
 from dpll import dpll_solve
 
 

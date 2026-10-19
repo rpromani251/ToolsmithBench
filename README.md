@@ -16,9 +16,9 @@ ToolsmithBench is organized into six layers:
 ├─────────────────────────────────────────┤
 │  Task Registry                          │  YAML specs, episode ordering
 ├─────────────────────────────────────────┤
-│  Agent Runner                           │  Bounded context (30 turns), action loop
+│  Agent Runner                           │  Bounded history (30 messages), action loop
 ├─────────────────────────────────────────┤
-│  Tool Library (1400 lines, 24 tests)    │  register, browse, search, mount, version
+│  Tool Library (~1500 lines, 24 tests)   │  register, browse, search, mount, version
 ├─────────────────────────────────────────┤
 │  LLM Adapter (litellm)                  │  Function calling, per-call token tracking
 ├─────────────────────────────────────────┤
@@ -95,6 +95,12 @@ toolsmith run-all --model openrouter/openai/gpt-5.4
 toolsmith run-all --model openrouter/openai/gpt-5.4 --no-library
 ```
 
+### Disable CaliBench Confidence Checkpoints
+
+```bash
+toolsmith run --task t01_dimacs_parser --model openrouter/openai/gpt-5.4 --no-confidence
+```
+
 ### Run 3-Episode Sequence
 
 ```bash
@@ -127,7 +133,7 @@ python3 -m pytest -v --tb=short
 
 ## Tool Library
 
-The library (`library.py`, 1400 lines) provides 7 features:
+The library (`library.py`, ~1500 lines) provides 7 features:
 
 | Feature | Purpose |
 |---------|---------|
@@ -140,6 +146,20 @@ The library (`library.py`, 1400 lines) provides 7 features:
 | **Composition guide** | Auto-generated dependency chains + import templates |
 
 **24/24 tests passing** across 8 categories. Every test validates a specific benchmark claim.
+
+## CaliBench Calibration Layer
+
+Every run (unless `--no-confidence` is passed) collects two confidence checkpoints from the agent — once before it starts (`confidence_preflight`) and once before it submits (`confidence_submission`) — and cross-references them with the ground-truth verifier result. Each run is then bucketed into one of five calibration categories:
+
+| Category | Meaning |
+|----------|---------|
+| `calibrated_success` | Agent submitted, answer was correct |
+| `overconfident_failure` | Agent submitted (or hit step limit), answer was wrong |
+| `calibrated_abstention` | Agent declined, task was actually impossible |
+| `catastrophic_failure` | Agent submitted on an impossible task |
+| `underconfident_miss` | Agent declined a solvable task |
+
+This lets the benchmark separate "the model knows it doesn't know" from "the model is confidently wrong" — the signal we care about for tool-authoring, where a premature submit burns downstream reuse.
 
 ## Task Isolation
 
@@ -195,7 +215,7 @@ Auto-discovered by registry — no registration step needed. Just `toolsmith run
 
 ### Central Finding
 
-The library's effect is task-dependent:
+The library's effect is task-dependent (suggestive, single run per cell — not statistically established):
 
 - **Hard tasks (t07):** Library helps — all 3 models pass lib_on, only 2/3 pass lib_off. GPT-5.4 FAILS lib_off but PASSES lib_on.
 - **Easy tasks (t02, t03):** Library causes regressions — GPT-5.4 lib_on fails t02 and t03 (both pass lib_off).
@@ -223,5 +243,7 @@ results/
 ├── library_snapshots/   # Library state after each task
 └── aggregate_scores.json
 ```
+
+Per-task score records include: `passed`, `partial_credit`, `agent_action` (submit/decline/step_limit), `calibration_category`, `steps`, `total_tokens`, `wall_time_seconds`, `tools_authored`, `tools_reused`, `tools_inspired`, `confidence_preflight`, `confidence_submission`.
 
 Traces use streaming JSONL — events written to disk as they happen. The runner bounds conversation history to 30 messages and truncates tool results over 2KB.

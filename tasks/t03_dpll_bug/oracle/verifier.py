@@ -3,9 +3,7 @@
 import argparse
 import json
 import subprocess
-import sys
 from pathlib import Path
-
 
 HIDDEN_TESTS = [
     # (num_vars, clauses, expected_sat)

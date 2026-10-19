@@ -11,7 +11,7 @@ from rich.console import Console
 
 from .library import ToolLibrary
 from .registry import load_all_tasks, load_task
-from .reporting import generate_report, load_results, ablation_table
+from .reporting import ablation_table, generate_report, load_results
 from .runner import run_task
 
 console = Console()

@@ -12,8 +12,6 @@ def write_cnf(filepath: str, num_vars: int, clauses: list[list[int]], comments: 
     """
     with open(filepath, "w") as f:
         if comments:
-            for c in comments:
-                f.write(f"c {c}\n")
+            f.writelines(f"c {c}\n" for c in comments)
         f.write(f"p cnf {num_vars} {len(clauses)}\n")
-        for clause in clauses:
-            f.write(" ".join(str(lit) for lit in clause) + " 0\n")
+        f.writelines(" ".join(str(lit) for lit in clause) + " 0\n" for clause in clauses)

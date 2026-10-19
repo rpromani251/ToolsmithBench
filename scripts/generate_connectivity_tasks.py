@@ -15,12 +15,11 @@ Uses python-sat (pysat): `pip install python-sat`
 
 import json
 import random
-import sys
 from collections import deque
 from pathlib import Path
 
-from pysat.solvers import Glucose3
 from pysat.card import CardEnc, EncType
+from pysat.solvers import Glucose3
 
 random.seed(2026)
 

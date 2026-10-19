@@ -4,7 +4,6 @@ Uses pysat for solving, then serializes results.
 """
 
 import json
-import re
 
 from pysat.solvers import Glucose3
 

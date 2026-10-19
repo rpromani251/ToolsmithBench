@@ -9,8 +9,8 @@ Uses pysat to verify solvability and extract solutions.
 
 import json
 import random
-import sys
 from pathlib import Path
+
 from pysat.solvers import Glucose3
 
 random.seed(42)
@@ -165,7 +165,7 @@ def generate_t05():
     # Test greedy
     greedy = greedy_coloring(n_talks, n_slots, conflicts)
     if greedy:
-        print(f"  WARNING: Greedy succeeds. Increasing density...")
+        print("  WARNING: Greedy succeeds. Increasing density...")
         # Add more edges to make greedy fail
         extra_density = density
         while greedy is not None and extra_density < 0.6:
@@ -225,7 +225,7 @@ def generate_t06():
 
     greedy = greedy_coloring(n_courses, n_slots, conflicts)
     if greedy:
-        print(f"  WARNING: Greedy succeeds. Increasing density...")
+        print("  WARNING: Greedy succeeds. Increasing density...")
         extra_density = density
         while greedy is not None and extra_density < 0.6:
             extra_density += 0.02

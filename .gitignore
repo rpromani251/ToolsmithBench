@@ -8,3 +8,4 @@ build/
 results/
 *.log
 .pytest_cache/
+.DS_Store

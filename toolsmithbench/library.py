@@ -13,14 +13,15 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 
 def _utcnow() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _truncate_output(value: str | bytes | None, limit: int = 2000) -> str:
@@ -666,9 +667,7 @@ class ToolLibrary:
         type_hint_count = 0
         hardcoded_numbers = 0
         for node in ast.walk(tree):
-            if isinstance(node, ast.arg) and node.annotation is not None:
-                type_hint_count += 1
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns is not None:
+            if isinstance(node, ast.arg) and node.annotation is not None or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns is not None:
                 type_hint_count += 1
             elif isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
                 if node.value not in (0, 1, -1):
@@ -1405,7 +1404,7 @@ class ToolLibrary:
                 lines.append(f"  Depends on: {', '.join(tool['depends_on'])}")
             lines.append(f"  Import: `from library.{tool['name']}.tool import ...`")
             if tool.get("example_usage"):
-                lines.append(f"  Example:")
+                lines.append("  Example:")
                 for eline in tool["example_usage"].strip().splitlines():
                     lines.append(f"    {eline}")
 

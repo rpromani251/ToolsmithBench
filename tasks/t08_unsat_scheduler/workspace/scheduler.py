@@ -5,7 +5,6 @@ Encodes scheduling constraints as a SAT problem and solves it.
 
 import json
 
-# BUG 1: Missing import (pysat not imported)
 # from pysat.solvers import Glucose3
 
 
@@ -27,9 +26,8 @@ def encode_schedule(constraints: dict) -> tuple[int, list[list[int]]]:
     num_meetings = len(meetings)
     num_slots = len(slots)
 
-    # BUG 2: Off-by-one in variable indexing (uses 0-indexed meeting but 1-indexed slot)
     def var(meeting_idx, slot):
-        return meeting_idx * num_slots + slot  # Should be meeting_idx * num_slots + slot + 1 for 1-indexing
+        return meeting_idx * num_slots + slot
 
     num_vars = num_meetings * num_slots
     clauses = []
@@ -50,7 +48,7 @@ def encode_schedule(constraints: dict) -> tuple[int, list[list[int]]]:
         a = meeting_idx[prec["before"]]
         b = meeting_idx[prec["after"]]
         for sa in range(num_slots):
-            for sb in range(sa + 1):  # BUG 3: should be range(sa + 1) not range(sa)... wait this IS the bug
+            for sb in range(sa + 1):
                 # If A in slot sa, B cannot be in slot sb where sb <= sa
                 clauses.append([-var(a, sa), -var(b, sb)])
 
@@ -89,7 +87,7 @@ def solve_schedule(constraints: dict) -> dict:
                         break
             return {"schedule": schedule, "satisfiable": True}
         else:
-            return {"schedule": None, "satisfiable": Fals}  # BUG 4: typo 'Fals'
+            return {"schedule": None, "satisfiable": Fals}
 
 
 def main():
