@@ -194,24 +194,29 @@ class LLMAdapter:
         start = time.monotonic()
         response = self.budget.complete(self.model, messages, tools)
         try:
-            message = response["choices"][0]["message"]
-            tool_calls = [
-                {
-                    "id": call["id"],
-                    "name": call["function"]["name"],
-                    "arguments": json.loads(call["function"]["arguments"]),
-                }
-                for call in message.get("tool_calls") or []
-            ]
-            usage = response["usage"]
-            details = usage.get("completion_tokens_details") or {}
-            return LLMResponse(
-                tool_calls=tool_calls,
-                text=message.get("content") or "",
-                prompt_tokens=usage["prompt_tokens"],
-                completion_tokens=usage["completion_tokens"],
-                reasoning_tokens=details.get("reasoning_tokens") or usage.get("reasoning_tokens") or 0,
-                latency_seconds=round(time.monotonic() - start, 3),
-            )
+            return parse_chat_response(response, start)
         except (KeyError, IndexError, AttributeError, TypeError, ValueError) as exc:
             raise SpendingError("Malformed model response. Stopping without retry.") from exc
+
+
+def parse_chat_response(response: dict, start: float) -> LLMResponse:
+    """Decode a function-calling chat response, independent of its transport."""
+    message = response["choices"][0]["message"]
+    tool_calls = [
+        {
+            "id": call["id"],
+            "name": call["function"]["name"],
+            "arguments": json.loads(call["function"]["arguments"]),
+        }
+        for call in message.get("tool_calls") or []
+    ]
+    usage = response["usage"]
+    details = usage.get("completion_tokens_details") or {}
+    return LLMResponse(
+        tool_calls=tool_calls,
+        text=message.get("content") or "",
+        prompt_tokens=usage["prompt_tokens"],
+        completion_tokens=usage["completion_tokens"],
+        reasoning_tokens=details.get("reasoning_tokens") or usage.get("reasoning_tokens") or 0,
+        latency_seconds=round(time.monotonic() - start, 3),
+    )

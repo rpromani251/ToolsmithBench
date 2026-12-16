@@ -33,6 +33,7 @@ jobs:
           python -m pytest -q --strict-config \
             tasks/tests/test_environment.py::test_live_docker_isolation \
             tasks/tests/test_runner.py::test_offline_t05_cli_smoke \
+            tasks/tests/test_comparison.py::test_offline_comparison \
             tasks/tests/test_harness.py::test_scripted_tool_sequence \
             tasks/tests/test_spending.py::test_approved_request_and_checkpoints
       - name: Generate and independently recheck all 90 default instances

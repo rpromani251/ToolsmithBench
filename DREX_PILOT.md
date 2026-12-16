@@ -104,7 +104,11 @@ bound for three requests at that rate is $0.03145728. This is a local
 estimate. The provider controls actual billing and any price changes.
 The pilot never checks a balance, tops up credit or calls OpenRouter.
 
-## Later paired agent study
+## Paired agent study
+
+The [three-way comparison](THREE_WAY.md) adds a rule-based control and can
+exercise the agent loop offline with simulated responses. The pilot remains
+a separate experiment with a finite menu of implementations.
 
 The end-to-end question is whether the same coding model performs better
 when Drex selects its tool strategy. Compare a generator alone with that

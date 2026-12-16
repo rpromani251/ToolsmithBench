@@ -12,6 +12,7 @@ from pathlib import Path
 import click
 from rich.console import Console
 
+from .comparison import compare_strategies
 from .environment import SandboxError
 from .instances import PROFILES, TASKS, generate_batch, verify_batch, verify_sequence
 from .library import ToolLibrary
@@ -74,6 +75,9 @@ def spending_options(command):
 @click.group()
 def cli():
     """ToolsmithBench: Evaluate LLM agents as tool authors."""
+
+
+cli.add_command(compare_strategies)
 
 
 @cli.command("drex-pilot")
