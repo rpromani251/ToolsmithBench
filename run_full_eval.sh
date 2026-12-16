@@ -6,7 +6,8 @@
 # Phase 2: lib_on  — 7 tasks per model (3 models = 21 runs)
 #
 # Usage:
-#   ./run_full_eval.sh              # run everything
+#   ./run_full_eval.sh              # preview only
+#   ./run_full_eval.sh --approve-each USD REQUESTS  # one approval per invocation
 #   ./run_full_eval.sh --dry-run    # print commands without executing
 
 set -euo pipefail
@@ -14,17 +15,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Load API key
-if [ -f .env ]; then
-    export $(grep -v '^#' .env | xargs)
+DRY_RUN=true
+if [[ "$#" == 3 && "${1:-}" == "--approve-each" ]]; then
+    DRY_RUN=false
+    LIMITS=(--allow-paid --max-cost "$2" --max-requests "$3")
+elif [[ "$#" != 0 && ( "$#" != 1 || "$1" != "--dry-run" ) ]]; then
+    echo "Usage: $0 [--dry-run | --approve-each USD REQUESTS]" >&2
+    exit 2
 fi
-
-DRY_RUN=false
-[[ "${1:-}" == "--dry-run" ]] && DRY_RUN=true
 
 TIMESTAMP=$(date +%Y%m%d_%H%M)
 RESULTS_BASE="results/eval_${TIMESTAMP}"
-mkdir -p "$RESULTS_BASE"
+if ! $DRY_RUN; then mkdir -p "$RESULTS_BASE"; fi
 
 MODELS=(
     "openrouter/anthropic/claude-opus-4.6"
@@ -63,7 +65,7 @@ for i in "${!MODELS[@]}"; do
     model="${MODELS[$i]}"
     slug="${MODEL_SLUGS[$i]}"
     out_off="${RESULTS_BASE}/${slug}_lib_off"
-    mkdir -p "$out_off"
+    if ! $DRY_RUN; then mkdir -p "$out_off"; fi
 
     for task in "${ALL_TASKS[@]}"; do
         RUN_COUNT=$((RUN_COUNT + 1))
@@ -73,9 +75,9 @@ for i in "${!MODELS[@]}"; do
         else
             echo ""
             echo "── (${RUN_COUNT}/${TOTAL_RUNS}) ${slug} lib_off: ${task} ──"
-            if ! toolsmith run --task "$task" --model "$model" --no-library --output-dir "$out_off" 2>&1; then
+            if ! python3 -m toolsmithbench.cli run "${LIMITS[@]}" --task "$task" --model "$model" --no-library --output-dir "$out_off" 2>&1; then
                 echo "WARNING: ${slug} lib_off ${task} failed"
-                FAILED=$((FAILED + 1))
+                exit 1
             fi
         fi
     done
@@ -100,9 +102,9 @@ for i in "${!MODELS[@]}"; do
     else
         echo ""
         echo "── ${slug} lib_on: 7 tasks sequential ──"
-        if ! toolsmith run-all --model "$model" --output-dir "$out_on" 2>&1; then
+        if ! python3 -m toolsmithbench.cli run-all "${LIMITS[@]}" --model "$model" --output-dir "$out_on" 2>&1; then
             echo "WARNING: ${slug} lib_on failed"
-            FAILED=$((FAILED + 1))
+            exit 1
         fi
         RUN_COUNT=$((RUN_COUNT + 6))
     fi
@@ -148,7 +150,7 @@ for slug in "${MODEL_SLUGS[@]}"; do
     off_dir="${RESULTS_BASE}/${slug}_lib_off"
 
     if [ -d "${on_dir}/traces" ]; then
-        toolsmith report \
+        python3 -m toolsmithbench.cli report \
             --results-dir "$on_dir" \
             --lib-on-dir "$on_dir" \
             --lib-off-dir "$off_dir" \

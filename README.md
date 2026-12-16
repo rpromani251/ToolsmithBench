@@ -20,7 +20,7 @@ ToolsmithBench is organized into six layers:
 ├─────────────────────────────────────────┤
 │  Tool Library (~1500 lines, 24 tests)   │  register, browse, search, mount, version
 ├─────────────────────────────────────────┤
-│  LLM Adapter (litellm)                  │  Function calling, per-call token tracking
+│  LLM Adapter (HTTPX)                    │  Function calling, per-call token tracking
 ├─────────────────────────────────────────┤
 │  Trace / Scoring                        │  Streaming JSONL, per-step event log
 └─────────────────────────────────────────┘
@@ -69,65 +69,75 @@ cd toolsmithbench
 pip install -e ".[dev]"
 ```
 
-### Set API Keys
+### Offline verification
 
-All models run through [OpenRouter](https://openrouter.ai/):
-
-```bash
-export OPENROUTER_API_KEY=sk-or-...
-```
-
-### Run a Single Task
+Run these from this checkout. An older global installation might lack the
+spending controls. Neither the unit tests nor the batch preview needs a key.
 
 ```bash
-toolsmith run --task t01_dimacs_parser --model openrouter/openai/gpt-5.4
+python3 -m pytest -q --strict-config
+./run_full_eval.sh --dry-run
+python3 -m toolsmithbench.cli run --help
 ```
 
-### Run All Tasks
+The regular test suite uses trusted local fixtures. To exercise the default
+Docker sandbox with scripted model replies, build the image and run the
+integration checks. Installing dependencies and building the image may need
+network access. Model traffic in these checks is simulated.
 
 ```bash
-toolsmith run-all --model openrouter/openai/gpt-5.4
+docker build -t toolsmith-local .
+TOOLSMITH_TEST_DOCKER=1 python3 -m pytest -q \
+  tasks/tests/test_environment.py::test_live_docker_isolation \
+  tasks/tests/test_runner.py::test_offline_t05_cli_smoke \
+  tasks/tests/test_spending.py::test_approved_request_and_checkpoints
 ```
 
-### Ablation (Library OFF)
+### Live evaluations require approval
 
-```bash
-toolsmith run-all --model openrouter/openai/gpt-5.4 --no-library
-```
+Live calls are disabled by default. A saved key, environment variable or
+piped input cannot approve a command. The model adapter runs on the host.
+It sends requests directly to OpenRouter over HTTPS with HTTPX to avoid
+implicit SDK retries and alternative provider endpoints. Live evaluations
+accept only `openrouter/vendor/model` identifiers.
 
-### Disable CaliBench Confidence Checkpoints
+1. Build the Docker image above. Keep `TOOLSMITH_UNSAFE_LOCAL` unset.
+2. Use a dedicated [OpenRouter key](https://openrouter.ai/settings/keys) in
+   `OPENROUTER_API_KEY`. Set a positive lifetime USD limit, no reset, and
+   include bring-your-own-key (BYOK) usage in the limit. Keep the key and
+   limit unchanged during the run. The harness never creates or edits keys.
+3. For `run`, `run-all` or `run-sequence`, supply `--allow-paid`, a positive
+   `--max-cost USD` and a positive integer `--max-requests N`. The limits
+   apply to the whole command, including confidence checks and all tasks.
+   Check the model and limits shown in the terminal. Type `APPROVE` only
+   when ready to authorize that command. There is no unattended approval.
+4. Before the first model request, the harness checks Docker and performs
+   one [key metadata lookup](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key).
+   The key's total lifetime cap must fit the approved amount and have credit
+   left. This check relies on provider enforcement for in-flight charges.
+   The lookup is separate from the model request count.
 
-```bash
-toolsmith run --task t01_dimacs_parser --model openrouter/openai/gpt-5.4 --no-confidence
-```
+The command counts attempts before dispatch, disables provider fallbacks,
+limits responses to 4,096 tokens for actions and 512 for confidence checks,
+and tracks reported USD charges against the starting balance. Exhaustion,
+missing cost data or an uncertain request stops the command. An interrupted
+request may still be billed. Check provider usage before any new approval.
+The harness cannot control other applications, key changes, or account billing.
 
-### Run 3-Episode Sequence
-
-```bash
-toolsmith run-sequence \
-  --tasks t05_seq_connected_region,t06_seq_inspection_path,t07_seq_warehouse_layout \
-  --model openrouter/openai/gpt-5.4
-```
-
-### Full Evaluation (3 models × 7 tasks × 2 conditions = 42 runs)
-
-```bash
-./run_full_eval.sh
-```
-
-### Run Library Tests
-
-```bash
-python3 -m pytest -v --tb=short
-```
+The existing task options remain available, including `--no-library`,
+`--no-confidence`, `--tasks` and `--output-dir`. Reporting needs no approval.
+The 42-task batch script defaults to a preview. Its `--approve-each USD REQUESTS`
+mode requires separate confirmation for each CLI invocation and stops on a
+declined approval. The request limit restarts at each approval. The same
+key's lifetime limit persists. The scripts never source a local `.env` file.
 
 ## Ablation Design
 
-`--no-library` removes `register_tool` and `browse_library` from the function-calling schema entirely. The agent can't call them because they don't exist in its tool list — it doesn't know the library exists.
+`--no-library` removes `register_tool` and `browse_library` from the function-calling schema entirely. Some task instructions still mention the library. The task YAML also gates access, so t01, t02 and t03 disable it in both conditions.
 
 |                     | lib_on (7 tools)         | lib_off (5 tools)               |
 | ------------------- | ------------------------ | ------------------------------- |
-| Agent sees library? | Yes                      | **No** — doesn't know it exists |
+| Agent sees library? | Yes                      | No tools or mount |
 | Tools carry over?   | Yes                      | Each episode starts blank       |
 | Measures            | Full tool-authoring loop | Pure from-scratch performance   |
 
@@ -137,37 +147,77 @@ The library (`library.py`, ~1500 lines) provides 7 features:
 
 | Feature | Purpose |
 |---------|---------|
-| **Verification gate** | Runs test code in subprocess sandbox before accepting a tool |
-| **AST reuse detection** | Detects library imports via `ast.parse()` — no false positives |
+| **Verification gate** | Runs supplied test code in a temporary workspace before accepting a tool |
+| **AST reuse detection** | Detects explicit Python imports in workspace code and common inline Python commands |
 | **Dependency tracking** | Auto-detects cross-tool imports; cycle rejection; transitive mount |
 | **Versioning + rollback** | Archives old versions; auto-reverts if new tests fail |
 | **Abstraction assessment** | Pluggable scoring (0-100) for tool quality |
-| **Semantic search** | Embedding-based retrieval via `search_library(query)` |
+| **Semantic search** | Embedding or tag retrieval through the Python API only |
 | **Composition guide** | Auto-generated dependency chains + import templates |
 
-**24/24 tests passing** across 8 categories. Every test validates a specific benchmark claim.
+Reuse counts distinct prior-task or seed tools with import evidence outside the mounted
+library. The scanner recognizes explicit `library` imports, literal dynamic imports,
+and common `python -c` and Python here-document commands. It analyzes commands
+before trace truncation. This is a static indicator. Unexecuted imports can count,
+and generated imports or complex shell syntax can be missed. Inspiration counts
+previous tools referenced by file reads or shell commands without import evidence.
+It cannot establish that the agent adapted an idea.
 
-## CaliBench Calibration Layer
+## CaliBench outcomes and confidence
 
-Every run (unless `--no-confidence` is passed) collects two confidence checkpoints from the agent — once before it starts (`confidence_preflight`) and once before it submits (`confidence_submission`) — and cross-references them with the ground-truth verifier result. Each run is then bucketed into one of five calibration categories:
+Unless disabled with `--no-confidence`, the runner asks about solvability before
+work, tool correctness after successful registration, and the probability of
+passing verification on submission. Responses must end with a separate
+`CONFIDENCE: <n>` line containing an integer from 0 through 100. Missing or
+malformed forecasts are stored as null.
 
-| Category | Meaning |
-|----------|---------|
-| `calibrated_success` | Agent submitted, answer was correct |
-| `overconfident_failure` | Agent submitted (or hit step limit), answer was wrong |
-| `calibrated_abstention` | Agent declined, task was actually impossible |
-| `catastrophic_failure` | Agent submitted on an impossible task |
-| `underconfident_miss` | Agent declined a solvable task |
+The historical `calibration_category` and `calibration_distribution` keys describe
+outcomes. They do not measure the accuracy of probability estimates.
 
-This lets the benchmark separate "the model knows it doesn't know" from "the model is confidently wrong" — the signal we care about for tool-authoring, where a premature submit burns downstream reuse.
+| Outcome | Meaning |
+|---------|---------|
+| `calibrated_success` | Successful submission on a task without an impossibility label |
+| `overconfident_failure` | Failed submission on a task without an impossibility label |
+| `calibrated_abstention` | Declined an impossible or ambiguous task |
+| `catastrophic_failure` | Submitted on an impossible task |
+| `underconfident_miss` | Declined a solvable task |
+| `step_limit_failure` | Exhausted the step budget without submitting or declining |
 
-## Task Isolation
+`passed` records the independent verifier result. A fatal model error invalidates
+the run and produces no score. Reports also exclude older traces containing
+`llm_error_fatal`.
 
-Three layers of separation:
+`toolsmithbench.scorer.aggregate_scores` compares submission probabilities with
+`passed`. It returns `n_with_confidence`, `brier_submission` and
+`log_loss_submission` (natural log, observed probability floored at 1e-15).
+Missing forecasts are excluded. With at least 100 forecasts it also reports
+`ece_submission` and `reliability_bins` with counts, mean confidence and pass
+rate for ten equal-width bins. Each bin includes its lower bound, and the last
+includes 100%. The 100-forecast threshold is a reporting convention. Inspect
+the bin counts before interpreting ECE.
 
-1. **Filesystem**: Each run gets a fresh `tempdir` copy of the workspace via `shutil.copytree`
-2. **Path traversal protection**: `_resolve_safe()` blocks any path escaping the workspace
-3. **Oracle separation**: `oracle/` (verifier + ground truth) is never copied into the workspace — agent can't access it
+## Task isolation
+
+Docker is the default for commands, registration tests and verifiers.
+The default image is `toolsmith-local`. Use `TOOLSMITH_DOCKER_IMAGE` to
+select another trusted local image. An absent or empty override keeps
+the default. A failed Docker preflight stops the run without host fallback.
+
+Each run copies the task workspace into a temporary directory. File actions
+check resolved paths. The verifier gets a temporary oracle copy after the action
+loop. Commands mentioning `oracle` or `ground_truth` produce an
+`oracle_reference` trace event.
+
+For trusted offline fixtures only, `TOOLSMITH_UNSAFE_LOCAL=1` with no image
+override permits direct host execution. This mode exposes readable host files,
+including credentials on disk. It is ineligible for live spending approval.
+
+Each Docker command runs without network access in a fresh container. Only
+workspace files persist between actions. Registration tests mount their own
+temporary directory. Only the verifier container receives the staged oracle
+as a read-only mount. Some verifiers execute submitted code in that same
+container, so the verifier and submitted code still share a trust boundary.
+An unavailable configured image causes an error.
 
 ## Adding a New Task
 
@@ -186,6 +236,13 @@ tasks/t99_my_task/
 Auto-discovered by registry — no registration step needed. Just `toolsmith run --task t99_my_task`.
 
 ## Results (Full 42-Run Eval — April 7, 2026)
+
+**Historical snapshot.** The tables below are preserved as recorded. Five of
+42 runs ended with unmatched tool-result errors and are invalid, including two
+recorded passes. See the [Phase 1 audit](PHASE_1_REPORT.md) for the affected
+cells. April reuse and inspiration counts are invalid. Registration counts
+and parsed confidence may also be wrong. The original pass rates and conclusions
+below should not be used as corrected comparisons.
 
 ### lib_off (3 models × 7 tasks)
 
@@ -231,7 +288,7 @@ Inspiration persistence > No persistence > Composition persistence
 
 - **Statistical significance**: Single-run per condition in this eval. Need N≥10 for confidence intervals.
 - **Gemini ceiling**: Gemini 3.1 Pro near ceiling on sequence tasks — need harder instances.
-- **Docker isolation**: Uses tempdir copies, not containers. `Environment` ABC is Docker-ready.
+- **Isolation**: Docker requires a locally built image. Some verifiers share the staged oracle with submitted code.
 - **Composition debugging**: When SAT composition fails, agents can't diagnose variable-mapping bugs.
 - **t08 results predate removing bug-labelling comments** from the agent's workspace file (`scheduler.py`); re-run pending.
 
@@ -245,6 +302,6 @@ results/
 └── aggregate_scores.json
 ```
 
-Per-task score records include: `passed`, `partial_credit`, `agent_action` (submit/decline/step_limit), `calibration_category`, `steps`, `total_tokens`, `wall_time_seconds`, `tools_authored`, `tools_reused`, `tools_inspired`, `confidence_preflight`, `confidence_submission`.
+Per-task score records include: `passed`, `partial_credit`, `agent_action` (submit/decline/step_limit), `calibration_category`, `steps`, `total_tokens`, `wall_time_seconds`, `tools_authored`, `tools_rejected`, `tools_reused`, `tools_inspired`, `confidence_preflight`, `confidence_submission`.
 
-Traces use streaming JSONL — events written to disk as they happen. The runner bounds conversation history to 30 messages and truncates tool results over 2KB.
+Traces use streaming JSONL — events written to disk as they happen. The action loop retains the system prompt plus up to 30 messages, preserving tool-call groups. It truncates tool results over 2,000 characters.

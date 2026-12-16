@@ -21,6 +21,10 @@ def load_results(results_dir: Path) -> list[dict[str, Any]]:
         for ev in TraceLog.iter_events(trace_file):
             if ev["event_type"] == "trace_start":
                 trace_start = ev["data"]
+                scores_event = None
+            if ev["event_type"] == "llm_error_fatal":
+                # Older traces may contain scores even after a fatal error.
+                trace_start = None
             if ev["event_type"] == "scores":
                 scores_event = ev["data"]
             if ev["event_type"] == "trace_end":
@@ -37,7 +41,7 @@ def per_task_table(results: list[dict[str, Any]]) -> str:
 
     lines = [
         "## Per-Task Results\n",
-        "| Task | Model | Pass | Credit | Calibration | Steps | Tokens | Tools Made | Reused | Inspired |",
+        "| Task | Model | Pass | Credit | Outcome | Steps | Tokens | Tools Made | Reused | Inspired |",
         "|------|-------|------|--------|-------------|-------|--------|------------|--------|----------|",
     ]
     for r in results:

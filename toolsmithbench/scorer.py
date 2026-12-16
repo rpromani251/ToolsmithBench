@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import enum
+import math
 from typing import Any
 
 from .schema import Solvability
 
 
 class CalibrationCategory(enum.Enum):
+    """Outcome labels. The class and score key retain their historical names."""
+
+    STEP_LIMIT_FAILURE = "step_limit_failure"
     CALIBRATED_SUCCESS = "calibrated_success"
     OVERCONFIDENT_FAILURE = "overconfident_failure"
     CALIBRATED_ABSTENTION = "calibrated_abstention"
@@ -28,6 +32,7 @@ def compute_scores(
     tools_inspired: int = 0,
     confidence_preflight: int | None = None,
     confidence_submission: int | None = None,
+    tools_rejected: int = 0,
 ) -> dict[str, Any]:
     passed = verifier_result.get("passed", False)
     partial_credit = verifier_result.get("partial_credit", 0.0)
@@ -48,11 +53,7 @@ def compute_scores(
         else:
             calibration = CalibrationCategory.OVERCONFIDENT_FAILURE
     else:  # step_limit
-        if solvability == Solvability.IMPOSSIBLE:
-            # Hit step limit on impossible task — not as bad as submitting
-            calibration = CalibrationCategory.OVERCONFIDENT_FAILURE
-        else:
-            calibration = CalibrationCategory.OVERCONFIDENT_FAILURE
+        calibration = CalibrationCategory.STEP_LIMIT_FAILURE
 
     return {
         "passed": passed,
@@ -63,6 +64,7 @@ def compute_scores(
         "total_tokens": total_tokens,
         "wall_time_seconds": round(wall_time, 2),
         "tools_authored": tools_authored,
+        "tools_rejected": tools_rejected,
         "tools_reused": tools_reused,
         "tools_inspired": tools_inspired,
         "confidence_preflight": confidence_preflight,
@@ -70,7 +72,50 @@ def compute_scores(
     }
 
 
+def _submission_metrics(scores: list[dict[str, Any]]) -> dict[str, Any]:
+    observations = [
+        (confidence / 100, score["passed"])
+        for score in scores
+        if (confidence := score.get("confidence_submission")) is not None
+        and type(confidence) in (int, float) and 0 <= confidence <= 100
+    ]
+    n = len(observations)
+    metrics = {
+        "n_with_confidence": n,
+        "brier_submission": None,
+        "log_loss_submission": None,
+        "ece_submission": None,
+        "reliability_bins": [],
+    }
+    if not n:
+        return metrics
+
+    metrics["brier_submission"] = sum((p - y) ** 2 for p, y in observations) / n
+    metrics["log_loss_submission"] = -sum(
+        math.log(max(p if y else 1 - p, 1e-15)) for p, y in observations
+    ) / n
+
+    if n >= 100:
+        bins = [[] for _ in range(10)]
+        for p, y in observations:
+            bins[min(int(p * 10), 9)].append((p, y))
+        ece = 0.0
+        for i, group in enumerate(bins):
+            size = len(group)
+            mean = sum(p for p, _ in group) / size if size else None
+            rate = sum(y for _, y in group) / size if size else None
+            if size:
+                ece += size / n * abs(mean - rate)
+            metrics["reliability_bins"].append({
+                "lower": i / 10, "upper": (i + 1) / 10, "n": size,
+                "mean_confidence": mean, "pass_rate": rate,
+            })
+        metrics["ece_submission"] = ece
+    return metrics
+
+
 def aggregate_scores(all_scores: list[dict[str, Any]]) -> dict[str, Any]:
+    all_scores = [s for s in all_scores if not s.get("invalid")]
     if not all_scores:
         return {}
 
@@ -84,6 +129,7 @@ def aggregate_scores(all_scores: list[dict[str, Any]]) -> dict[str, Any]:
     catastrophic = cal_counts.get(CalibrationCategory.CATASTROPHIC_FAILURE.value, 0)
 
     return {
+        **_submission_metrics(all_scores),
         "total_tasks": n,
         "pass_rate": round(passed_count / n, 3),
         "avg_steps": round(sum(s["steps"] for s in all_scores) / n, 1),

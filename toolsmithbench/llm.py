@@ -1,15 +1,13 @@
-"""LLM adapter via litellm with function-calling tool definitions."""
+"""LLM adapter for OpenRouter with function-calling tool definitions."""
 
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from typing import Any
 
-import litellm
-
-# Suppress litellm info logs
-litellm.suppress_debug_info = True
+from .spending import ApprovedRun, SpendingError
 
 AGENT_TOOLS = [
     {
@@ -181,52 +179,39 @@ class LLMResponse:
 
 
 class LLMAdapter:
-    def __init__(self, model: str):
+    def __init__(self, model: str, *, budget: ApprovedRun | None = None):
         self.model = model
+        self.budget = budget
 
     def chat(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
     ) -> LLMResponse:
-        kwargs: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-        }
-        if tools:
-            kwargs["tools"] = tools
-            kwargs["tool_choice"] = "auto"
+        if self.budget is None:
+            raise SpendingError("Explicit spending approval required before calling a model.")
 
-        import time as _time
-        t0 = _time.time()
-        response = litellm.completion(**kwargs)
-        latency = _time.time() - t0
-
-        choice = response.choices[0]
-        message = choice.message
-
-        tool_calls = []
-        if message.tool_calls:
-            for tc in message.tool_calls:
-                tool_calls.append({
-                    "id": tc.id,
-                    "name": tc.function.name,
-                    "arguments": json.loads(tc.function.arguments),
-                })
-
-        usage = response.usage
-        # Extract reasoning tokens if available (OpenRouter/OpenAI extended usage)
-        reasoning_tokens = 0
-        if usage:
-            reasoning_tokens = getattr(usage, "reasoning_tokens", 0) or 0
-            if hasattr(usage, "completion_tokens_details") and usage.completion_tokens_details:
-                reasoning_tokens = getattr(usage.completion_tokens_details, "reasoning_tokens", 0) or reasoning_tokens
-
-        return LLMResponse(
-            tool_calls=tool_calls,
-            text=message.content or "",
-            prompt_tokens=usage.prompt_tokens if usage else 0,
-            completion_tokens=usage.completion_tokens if usage else 0,
-            reasoning_tokens=reasoning_tokens,
-            latency_seconds=round(latency, 3),
-        )
+        start = time.monotonic()
+        response = self.budget.complete(self.model, messages, tools)
+        try:
+            message = response["choices"][0]["message"]
+            tool_calls = [
+                {
+                    "id": call["id"],
+                    "name": call["function"]["name"],
+                    "arguments": json.loads(call["function"]["arguments"]),
+                }
+                for call in message.get("tool_calls") or []
+            ]
+            usage = response["usage"]
+            details = usage.get("completion_tokens_details") or {}
+            return LLMResponse(
+                tool_calls=tool_calls,
+                text=message.get("content") or "",
+                prompt_tokens=usage["prompt_tokens"],
+                completion_tokens=usage["completion_tokens"],
+                reasoning_tokens=details.get("reasoning_tokens") or usage.get("reasoning_tokens") or 0,
+                latency_seconds=round(time.monotonic() - start, 3),
+            )
+        except (KeyError, IndexError, AttributeError, TypeError, ValueError) as exc:
+            raise SpendingError("Malformed model response. Stopping without retry.") from exc

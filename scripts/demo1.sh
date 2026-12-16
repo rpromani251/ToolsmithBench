@@ -6,11 +6,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Load API key
-if [ -f .env ]; then
-    export $(grep -v '^#' .env | xargs)
-fi
-
 echo "═══════════════════════════════════════════════════════"
 echo " DEMO 1: Task Anatomy → Broken Tool → Live Run → Trace"
 echo "═══════════════════════════════════════════════════════"
@@ -46,7 +41,7 @@ read -p "Press Enter to run t01 live..."
 echo ""
 echo "── Step 4: Running t01 live (GPT-5.4) ──"
 echo ""
-toolsmith run --task t01_dimacs_parser --model openrouter/openai/gpt-5.4
+python3 -m toolsmithbench.cli run --task t01_dimacs_parser --model openrouter/openai/gpt-5.4 "$@"
 
 # ── Step 5: Show the trace ──
 echo ""

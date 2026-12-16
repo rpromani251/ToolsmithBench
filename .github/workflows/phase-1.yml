@@ -1,0 +1,36 @@
+name: Offline tests and Docker isolation
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HF_HUB_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install "python-sat==1.9.dev2" ".[dev]"
+      - name: Run offline suite
+        run: python -m pytest -q --strict-config
+      - name: Build sandbox image
+        run: docker build -t toolsmith-local .
+      - name: Verify Docker isolation, scripted t05 and simulated billing
+        env:
+          TOOLSMITH_TEST_DOCKER: "1"
+        run: |
+          python -m pytest -q --strict-config \
+            tasks/tests/test_environment.py::test_live_docker_isolation \
+            tasks/tests/test_runner.py::test_offline_t05_cli_smoke \
+            tasks/tests/test_spending.py::test_approved_request_and_checkpoints

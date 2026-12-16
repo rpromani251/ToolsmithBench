@@ -6,9 +6,58 @@ import os
 import shutil
 import subprocess
 import tempfile
+import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
+
+
+class SandboxError(RuntimeError):
+    """The configured sandbox could not run. Never fall back to host execution."""
+
+
+def docker_image() -> str | None:
+    image = os.environ.get("TOOLSMITH_DOCKER_IMAGE", "").strip()
+    if image.startswith("-"):
+        raise SandboxError("Invalid Docker image name")
+    if not image and os.environ.get("TOOLSMITH_UNSAFE_LOCAL") == "1":
+        return None
+    return image or "toolsmith-local"
+
+
+def run_process(
+    argv: list[str], workspace: Path, timeout: int, *,
+    image: str | None, oracle: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a shell, registration test or verifier with a private home."""
+    if not image:
+        env = {key: os.environ[key] for key in ("PATH", "LANG", "SYSTEMROOT") if key in os.environ}
+        env.update(HOME=str(workspace), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+        return subprocess.run(argv, cwd=workspace, env=env, check=False, capture_output=True,
+                              text=True, timeout=timeout)
+
+    name = f"toolsmith-{uuid.uuid4().hex}"
+    cmd = [
+        "docker", "run", "--rm", "--name", name, "--pull=never", "--network=none",
+        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
+        "--tmpfs", "/tmp", "--user", f"{os.getuid()}:{os.getgid()}",
+        "--mount", f"type=bind,src={workspace.resolve()},dst=/workspace",
+        "--workdir", "/workspace", "--env", "HOME=/workspace",
+        "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "PYTHONNOUSERSITE=1",
+    ]
+    if oracle is not None:
+        cmd.extend(["--mount", f"type=bind,src={oracle.resolve()},dst=/oracle,readonly"])
+    try:
+        result = subprocess.run([*cmd, image, *argv], check=False, capture_output=True, text=True, timeout=timeout)
+    except OSError as exc:
+        raise SandboxError("Docker is required. Install Docker and build the sandbox image.") from exc
+    except subprocess.TimeoutExpired:
+        # Killing the Docker client alone can leave the container running.
+        subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True, timeout=10)
+        raise
+    if result.returncode == 125:
+        raise SandboxError(f"Docker failed to start: {result.stderr[:500]}")
+    return result
 
 
 class Environment(ABC):
@@ -34,7 +83,9 @@ class Environment(ABC):
 
 
 class DirectoryEnvironment(Environment):
-    """Copies task workspace to a tempdir; agent operates in isolation."""
+    """Temporary workspace for trusted local commands. No OS-level isolation."""
+
+    image: str | None = None
 
     def __init__(self, workspace_src: Path):
         self._workspace_src = workspace_src
@@ -55,20 +106,14 @@ class DirectoryEnvironment(Environment):
 
     def _resolve_safe(self, path: str) -> Path:
         resolved = (self.workspace / path).resolve()
-        if not str(resolved).startswith(str(self.workspace.resolve())):
+        if not resolved.is_relative_to(self.workspace.resolve()):
             raise ValueError(f"Path traversal blocked: {path}")
         return resolved
 
     def execute_command(self, command: str, timeout: int = 60) -> dict[str, Any]:
         try:
-            result = subprocess.run(
-                command,
-                shell=True,
-                cwd=self.workspace,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            result = run_process(
+                ["/bin/sh", "-c", command], self.workspace, timeout, image=self.image,
             )
             return {
                 "stdout": result.stdout[-4000:] if len(result.stdout) > 4000 else result.stdout,
@@ -108,3 +153,22 @@ class DirectoryEnvironment(Environment):
             self._tmpdir.cleanup()
             self._tmpdir = None
             self._workspace = None
+
+
+class DockerEnvironment(DirectoryEnvironment):
+    """Run each command in a fresh container sharing only the task workspace."""
+
+    def __init__(self, workspace_src: Path):
+        super().__init__(workspace_src)
+        self.image = docker_image()
+        if not self.image:
+            raise SandboxError("Docker explicitly disabled")
+
+    def preflight(self) -> None:
+        """Check the image and workspace mount before starting any model work."""
+        result = self.execute_command(
+            'test -w /workspace && python3 -c "import pysat.solvers, pytest"',
+            timeout=30,
+        )
+        if result["returncode"] != 0:
+            raise SandboxError(f"Docker preflight failed: {result['stderr'][:500]}")

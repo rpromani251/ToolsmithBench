@@ -3,22 +3,58 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
+from decimal import Decimal
+from functools import wraps
 from pathlib import Path
 
 import click
 from rich.console import Console
 
+from .environment import SandboxError
 from .library import ToolLibrary
 from .registry import load_all_tasks, load_task
 from .reporting import ablation_table, generate_report, load_results
 from .runner import run_task
+from .spending import ApprovedRun, SpendingError
 
 console = Console()
 
 TASKS_DIR = Path(__file__).parent.parent / "tasks"
 RESULTS_DIR = Path(__file__).parent.parent / "results"
 SEED_LIBRARY_DIR = Path(__file__).parent.parent / "seed_library"
+
+
+def _approve(model: str, allow_paid: bool, max_cost: str | None, max_requests: int | None) -> ApprovedRun:
+    if not allow_paid or not max_requests or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", max_cost or ""):
+        raise click.UsageError("Live calls require --allow-paid, --max-cost USD and --max-requests N.")
+    amount = Decimal(max_cost)
+    if amount <= 0:
+        raise click.UsageError("--max-cost must be positive.")
+    return ApprovedRun(model, amount, max_requests)
+
+
+def spending_options(command):
+    """All tasks and checkpoints in one CLI invocation share a single approval."""
+    @click.option("--allow-paid", is_flag=True, help="Request interactive permission to spend.")
+    @click.option("--max-cost", help="Total USD limit for this command. Requires a capped key.")
+    @click.option("--max-requests", type=click.IntRange(min=1), help="Total model request limit.")
+    @wraps(command)
+    def guarded(*args, allow_paid, max_cost, max_requests, **kwargs):
+        budget = None
+        try:
+            budget = _approve(kwargs["model"], allow_paid, max_cost, max_requests)
+            return command(*args, **kwargs, budget=budget)
+        except (SpendingError, SandboxError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        finally:
+            if budget is not None:
+                click.echo(f"Model attempts: {budget.requests}. Confirmed spend: ${budget.spent}.")
+                if budget.unconfirmed:
+                    click.echo("An attempt has unknown cost. Check OpenRouter billing before retrying.")
+
+    return guarded
 
 
 @click.group()
@@ -28,11 +64,12 @@ def cli():
 
 @cli.command()
 @click.option("--task", required=True, help="Task ID (e.g. t01_dimacs_parser)")
-@click.option("--model", required=True, help="Model name for litellm")
+@click.option("--model", required=True, help="OpenRouter model (openrouter/vendor/model)")
 @click.option("--no-library", is_flag=True, help="Disable persistent tool library")
 @click.option("--output-dir", type=click.Path(), default=None, help="Output directory")
 @click.option("--no-confidence", is_flag=True, help="Skip CaliBench confidence checkpoints")
-def run(task: str, model: str, no_library: bool, output_dir: str | None, no_confidence: bool):
+@spending_options
+def run(task: str, model: str, no_library: bool, output_dir: str | None, no_confidence: bool, budget: ApprovedRun):
     """Run a single task."""
     out = Path(output_dir) if output_dir else RESULTS_DIR
     out.mkdir(parents=True, exist_ok=True)
@@ -46,17 +83,18 @@ def run(task: str, model: str, no_library: bool, output_dir: str | None, no_conf
     library = _make_library(out, no_library)
 
     console.print(f"[bold]Running {task_spec.task_id}[/bold] on {model}")
-    scores = run_task(task_spec, model, library, out, enable_confidence=not no_confidence)
+    scores = run_task(task_spec, model, library, out, enable_confidence=not no_confidence, budget=budget)
     _print_scores(scores)
 
 
 @cli.command("run-all")
-@click.option("--model", required=True, help="Model name for litellm")
+@click.option("--model", required=True, help="OpenRouter model (openrouter/vendor/model)")
 @click.option("--no-library", is_flag=True, help="Disable persistent tool library")
 @click.option("--output-dir", type=click.Path(), default=None)
 @click.option("--tasks", default=None, help="Comma-separated task IDs to run (default: all)")
 @click.option("--no-confidence", is_flag=True, help="Skip CaliBench confidence checkpoints")
-def run_all(model: str, no_library: bool, output_dir: str | None, tasks: str | None, no_confidence: bool):
+@spending_options
+def run_all(model: str, no_library: bool, output_dir: str | None, tasks: str | None, no_confidence: bool, budget: ApprovedRun):
     """Run all tasks (or a subset)."""
     out = Path(output_dir) if output_dir else RESULTS_DIR
     out.mkdir(parents=True, exist_ok=True)
@@ -76,15 +114,17 @@ def run_all(model: str, no_library: bool, output_dir: str | None, tasks: str | N
     for i, task_spec in enumerate(all_tasks, 1):
         console.print(f"\n[bold]({i}/{len(all_tasks)}) {task_spec.task_id}[/bold] on {model}")
         try:
-            scores = run_task(task_spec, model, library, out, enable_confidence=not no_confidence)
+            scores = run_task(task_spec, model, library, out, enable_confidence=not no_confidence, budget=budget)
             all_scores.append(scores)
             _print_scores(scores)
+        except (SpendingError, SandboxError):
+            raise
         except Exception as e:
             console.print(f"[red]Error on {task_spec.task_id}: {e}[/red]")
             all_scores.append({
                 "task_id": task_spec.task_id,
                 "model": model,
-                "passed": False,
+                "invalid": True,
                 "error": str(e),
             })
 
@@ -96,27 +136,20 @@ def run_all(model: str, no_library: bool, output_dir: str | None, tasks: str | N
 
 @cli.command("run-sequence")
 @click.option("--tasks", required=True, help="Comma-separated task IDs in order")
-@click.option("--model", required=True, help="Model name for litellm")
+@click.option("--model", required=True, help="OpenRouter model (openrouter/vendor/model)")
 @click.option("--no-library", is_flag=True, help="Disable persistent tool library (ablation)")
 @click.option("--output-dir", type=click.Path(), default=None)
 @click.option("--no-confidence", is_flag=True, help="Skip CaliBench confidence checkpoints")
-def run_sequence(tasks: str, model: str, no_library: bool, output_dir: str | None, no_confidence: bool):
-    """Run tasks in sequence with persistent library.
-
-    When library is disabled (--no-library), tasks are independent and run
-    in parallel for speed. With library enabled, tasks run sequentially so
-    each episode can build on tools from the previous one.
-    """
+@spending_options
+def run_sequence(tasks: str, model: str, no_library: bool, output_dir: str | None, no_confidence: bool, budget: ApprovedRun):
+    """Run tasks serially with an optional persistent library."""
     out = Path(output_dir) if output_dir else RESULTS_DIR
     out.mkdir(parents=True, exist_ok=True)
 
     task_ids = [t.strip() for t in tasks.split(",")]
     library = _make_library(out, no_library)
 
-    if no_library:
-        all_scores = _run_sequence_parallel(task_ids, model, out, no_confidence)
-    else:
-        all_scores = _run_sequence_serial(task_ids, model, library, out, no_confidence)
+    all_scores = _run_sequence_serial(task_ids, model, library, out, no_confidence, budget)
 
     # Save sequence results
     seq_path = out / "sequence_scores.json"
@@ -125,7 +158,8 @@ def run_sequence(tasks: str, model: str, no_library: bool, output_dir: str | Non
 
 
 def _run_sequence_serial(
-    task_ids: list[str], model: str, library: ToolLibrary, out: Path, no_confidence: bool,
+    task_ids: list[str], model: str, library: ToolLibrary | None, out: Path, no_confidence: bool,
+    budget: ApprovedRun,
 ) -> list[dict]:
     """Run tasks sequentially — library persists across episodes."""
     all_scores = []
@@ -141,37 +175,13 @@ def _run_sequence_serial(
         console.print(f"  Library tools: {library.tool_count() if library else 0}")
 
         try:
-            scores = run_task(task_spec, model, library, out, enable_confidence=not no_confidence)
+            scores = run_task(task_spec, model, library, out, enable_confidence=not no_confidence, budget=budget)
             all_scores.append(scores)
             _print_scores(scores)
+        except (SpendingError, SandboxError):
+            raise
         except Exception as e:
             console.print(f"[red]Error on {task_spec.task_id}: {e}[/red]")
-    return all_scores
-
-
-def _run_sequence_parallel(
-    task_ids: list[str], model: str, out: Path, no_confidence: bool,
-) -> list[dict]:
-    """Run tasks serially — no library means no cross-task dependencies."""
-    console.print(f"\n[bold]Running {len(task_ids)} tasks serially (library OFF)[/bold]")
-
-    all_scores = []
-    for i, tid in enumerate(task_ids, 1):
-        task_dir = TASKS_DIR / tid
-        if not task_dir.exists():
-            console.print(f"[red]Task not found: {tid}[/red]")
-            continue
-
-        task_spec = load_task(task_dir)
-        console.print(f"\n[bold]({i}/{len(task_ids)}) {task_spec.task_id}[/bold] on {model}")
-
-        try:
-            scores = run_task(task_spec, model, None, out, enable_confidence=not no_confidence)
-            all_scores.append(scores)
-            _print_scores(scores)
-        except Exception as e:
-            console.print(f"[red]Error on {task_spec.task_id}: {e}[/red]")
-
     return all_scores
 
 
@@ -238,6 +248,11 @@ def _print_scores(scores: dict) -> None:
     passed = scores.get("passed", False)
     status = "[green]PASS[/green]" if passed else "[red]FAIL[/red]"
     console.print(f"  Result: {status}")
-    console.print(f"  Calibration: {scores.get('calibration_category', '?')}")
+    console.print(f"  Outcome: {scores.get('calibration_category', '?')}")
     console.print(f"  Steps: {scores.get('steps', '?')} | Tokens: {scores.get('total_tokens', '?')}")
     console.print(f"  Tools authored: {scores.get('tools_authored', 0)} | reused: {scores.get('tools_reused', 0)} | inspired: {scores.get('tools_inspired', 0)}")
+
+
+
+if __name__ == "__main__":
+    cli()

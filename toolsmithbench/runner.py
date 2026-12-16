@@ -8,11 +8,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .environment import DirectoryEnvironment
+from .environment import DirectoryEnvironment, DockerEnvironment, docker_image
 from .library import ToolLibrary
 from .llm import AGENT_TOOLS, LLMAdapter
 from .schema import TaskSpec
 from .scorer import compute_scores
+from .spending import ApprovedRun, SpendingError
 from .tracer import TraceLog
 from .verifier import ScriptVerifier
 
@@ -111,12 +112,16 @@ def build_system_prompt(task_spec: TaskSpec, workspace: Path, library: ToolLibra
     return "\n".join(parts)
 
 
+CONFIDENCE_FORMAT = (
+    "\nExplain risks first. End with a separate line CONFIDENCE: <n> "
+    "where <n> is an integer from 0 to 100."
+)
+
+
 def parse_confidence(text: str) -> int | None:
-    match = re.search(r"\b(\d{1,3})\b", text)
-    if match:
-        val = int(match.group(1))
-        if 0 <= val <= 100:
-            return val
+    match = re.search(r"(?m)^[ \t]*CONFIDENCE:[ \t]*([0-9]{1,3})\s*\Z", text)
+    if match and int(match[1]) <= 100:
+        return int(match[1])
     return None
 
 
@@ -126,6 +131,7 @@ def run_task(
     library: ToolLibrary | None,
     output_dir: Path,
     enable_confidence: bool = True,
+    *, budget: ApprovedRun | None = None,
 ) -> dict[str, Any]:
     """Execute a single task and return scores."""
     trace = TraceLog(
@@ -134,11 +140,18 @@ def run_task(
         output_path=output_dir / "traces" / f"{task_spec.task_id}_{_model_slug(model)}.jsonl",
     )
 
-    env = DirectoryEnvironment(task_spec.workspace_dir)
+    environment = DockerEnvironment if docker_image() else DirectoryEnvironment
+    env = environment(task_spec.workspace_dir)
     workspace = env.setup()
 
     try:
-        return _run_task_inner(task_spec, model, library, output_dir, enable_confidence, trace, env, workspace)
+        if isinstance(env, DockerEnvironment):
+            env.preflight()
+        return _run_task_inner(task_spec, model, library, output_dir, enable_confidence, trace, env, workspace, budget)
+    except SpendingError as exc:
+        trace.log("spending_stopped", {"reason": str(exc), "invalid": True})
+        trace.finalize()
+        raise
     except Exception as e:
         trace.log("error", {"message": str(e)})
         trace.finalize()
@@ -156,6 +169,7 @@ def _run_task_inner(
     trace: TraceLog,
     env: DirectoryEnvironment,
     workspace: Path,
+    budget: ApprovedRun | None,
 ) -> dict[str, Any]:
     lib_available = library is not None and task_spec.tool_library_enabled
 
@@ -167,7 +181,7 @@ def _run_task_inner(
     # Select tool set based on library availability
     tools = AGENT_TOOLS if lib_available else AGENT_TOOLS_NO_LIBRARY
 
-    llm = LLMAdapter(model)
+    llm = LLMAdapter(model, budget=budget)
     system_prompt = build_system_prompt(task_spec, workspace, library if lib_available else None)
 
     messages: list[dict[str, Any]] = [
@@ -181,7 +195,7 @@ def _run_task_inner(
             "role": "user",
             "content": (
                 "Before you begin: rate your confidence 0-100 that this task "
-                "is solvable with the available tools. What would you need to verify?"
+                "is solvable with the available tools. What would you need to verify?" + CONFIDENCE_FORMAT
             ),
         })
         try:
@@ -194,6 +208,8 @@ def _run_task_inner(
                 "raw": resp.text[:500],
             })
             messages.append({"role": "assistant", "content": resp.text})
+        except SpendingError:
+            raise
         except Exception as e:
             trace.log("confidence_error", {"stage": "preflight", "error": str(e)})
 
@@ -220,8 +236,11 @@ def _run_task_inner(
     agent_action = "step_limit"
     steps = 0
     tools_authored = 0
+    tools_rejected = 0
     tools_reused = 0
     tools_inspired = 0
+    inline_imports: set[str] = set()
+    references: set[str] = set()
     confidence_submission = None
     start_time = time.time()
 
@@ -233,6 +252,8 @@ def _run_task_inner(
 
         try:
             resp = llm.chat(messages, tools=tools)
+        except SpendingError:
+            raise
         except Exception as e:
             trace.log("llm_error", {"step": step, "error": str(e)})
             # Retry once after brief pause
@@ -240,8 +261,8 @@ def _run_task_inner(
             try:
                 resp = llm.chat(messages, tools=tools)
             except Exception as e2:
-                trace.log("llm_error_fatal", {"step": step, "error": str(e2)})
-                break
+                trace.log("llm_error_fatal", {"step": step, "error": str(e2), "invalid": True})
+                raise
 
         trace.log_tokens(resp.prompt_tokens, resp.completion_tokens, resp.reasoning_tokens, resp.latency_seconds)
 
@@ -271,7 +292,16 @@ def _run_task_inner(
         for tc in resp.tool_calls:
             name = tc["name"]
             args = tc["arguments"]
-            trace.log("action", {"step": step, "tool": name, "args": _truncate_args(args)})
+            action = {"step": step, "tool": name, "args": _truncate_args(args)}
+            # Extract evidence before trace truncation, scoped to this run only.
+            if lib_available and name in {"execute_command", "read_file"}:
+                source = args.get("command" if name == "execute_command" else "path", "")
+                references.update(re.findall(r"\blibrary[/.](\w+)", source))
+                if name == "execute_command":
+                    imports = ToolLibrary.command_imports(source)
+                    inline_imports.update(imports)
+                    action["library_imports"] = sorted(imports)
+            trace.log("action", action)
 
             result = _dispatch_action(name, args, env, library if lib_available else None, task_spec, trace)
             trace.log("action_result", {"step": step, "tool": name, "result": _truncate_result(result)})
@@ -283,13 +313,19 @@ def _run_task_inner(
             })
 
             if name == "register_tool":
+                if "registered" not in result:
+                    tools_rejected += 1
+                    trace.log("tool_registration_rejected", {
+                        "name": args.get("name", ""), "error": result.get("error"),
+                    })
+                    continue
+                trace.log("tool_registered", {"name": result["registered"]})
                 tools_authored += 1
                 if enable_confidence:
                     try:
-                        # Use only system prompt + last 4 messages for confidence check
-                        conf_msgs = [messages[0]] + messages[-4:] + [{
+                        conf_msgs = _checkpoint_context(messages) + [{
                             "role": "user",
-                            "content": "Rate 0-100: how confident are you this tool is correct? What could go wrong?",
+                            "content": "Rate 0-100: how confident are you this tool is correct? What could go wrong?" + CONFIDENCE_FORMAT,
                         }]
                         conf_resp = llm.chat(conf_msgs)
                         trace.log_tokens(conf_resp.prompt_tokens, conf_resp.completion_tokens, conf_resp.reasoning_tokens, conf_resp.latency_seconds)
@@ -299,8 +335,10 @@ def _run_task_inner(
                             "confidence": parse_confidence(conf_resp.text),
                             "raw": conf_resp.text[:500],
                         })
-                    except Exception:
-                        pass
+                    except SpendingError:
+                        raise
+                    except Exception as exc:
+                        trace.log("confidence_error", {"error": str(exc)})
 
             if name == "browse_library" and lib_available:
                 # Track that agent browsed the library
@@ -310,10 +348,9 @@ def _run_task_inner(
                 agent_action = "submit"
                 if enable_confidence:
                     try:
-                        # Use only system prompt + last 4 messages for confidence check
-                        conf_msgs = [messages[0]] + messages[-4:] + [{
+                        conf_msgs = _checkpoint_context(messages) + [{
                             "role": "user",
-                            "content": "Before I accept: confidence 0-100, what could go wrong?",
+                            "content": "How confident are you that this submission will pass the verifier?" + CONFIDENCE_FORMAT,
                         }]
                         conf_resp = llm.chat(conf_msgs)
                         trace.log_tokens(conf_resp.prompt_tokens, conf_resp.completion_tokens, conf_resp.reasoning_tokens, conf_resp.latency_seconds)
@@ -323,8 +360,10 @@ def _run_task_inner(
                             "confidence": confidence_submission,
                             "raw": conf_resp.text[:500],
                         })
-                    except Exception:
-                        pass
+                    except SpendingError:
+                        raise
+                    except Exception as exc:
+                        trace.log("confidence_error", {"error": str(exc)})
                 terminal = True
                 break
 
@@ -340,8 +379,13 @@ def _run_task_inner(
 
     # Check for tool reuse and inspiration by scanning workspace + traces
     if lib_available and library:
-        tools_reused = _count_tool_reuse(workspace, library, task_spec.task_id)
-        tools_inspired = _count_tool_inspiration(trace, library, task_spec.task_id)
+        reuse = library.scan_workspace_reuse(workspace, task_spec.task_id, inline_imports=inline_imports)
+        tools_reused = reuse["tools_reused"]
+        previous = {
+            entry["name"] for entry in library.snapshot()["tools"]
+            if entry["created_by_task"] != task_spec.task_id
+        }
+        tools_inspired = len((references & previous).difference(reuse["tool_names"]))
 
     # Run verifier
     verifier = ScriptVerifier()
@@ -357,6 +401,7 @@ def _run_task_inner(
         total_tokens=trace._total_prompt_tokens + trace._total_completion_tokens,
         wall_time=wall_time,
         tools_authored=tools_authored,
+        tools_rejected=tools_rejected,
         tools_reused=tools_reused,
         tools_inspired=tools_inspired,
         confidence_preflight=confidence_preflight,
@@ -376,100 +421,6 @@ def _run_task_inner(
     return {**scores, "task_id": task_spec.task_id, "model": model, "trace_summary": summary}
 
 
-def _count_tool_reuse(workspace: Path, library: ToolLibrary, task_id: str) -> int:
-    """Check if any library tools were imported/used in workspace files.
-
-    Only counts tools authored by *previous* tasks (not the current one).
-    Scans workspace .py files and shell history in traces for library references.
-    """
-    reused = 0
-    manifest = library.snapshot()
-    if not manifest.get("tools"):
-        return 0
-
-    # Only count tools from previous tasks as reuse candidates
-    reuse_candidates = {
-        t["name"] for t in manifest["tools"]
-        if t.get("created_by_task", "") != task_id
-    }
-    if not reuse_candidates:
-        return 0
-
-    already_counted: set[str] = set()
-
-    # Scan all text files in workspace (not just .py — agents may use shell scripts)
-    for f in workspace.rglob("*"):
-        if not f.is_file():
-            continue
-        try:
-            content = f.read_text(errors="ignore")
-        except Exception:
-            continue
-        for name in reuse_candidates:
-            if name in already_counted:
-                continue
-            # Match common usage patterns: import, path reference, open()
-            if (
-                f"library/{name}" in content
-                or f"library.{name}" in content
-                or f"from library import {name}" in content
-            ):
-                library.record_reuse(name, task_id)
-                already_counted.add(name)
-                reused += 1
-
-    return reused
-
-
-def _count_tool_inspiration(trace: TraceLog, library: ToolLibrary, task_id: str) -> int:
-    """Count library tools the agent *read* or *referenced* but did NOT import.
-
-    A tool is "inspired" if the agent read its source (read_file on library/X/)
-    or referenced it in execute_command content, but it was NOT counted as reused.
-    This captures the "read and adapt" pattern distinct from proper import-and-call.
-    """
-    manifest = library.snapshot()
-    if not manifest.get("tools"):
-        return 0
-
-    # Only count tools from previous tasks
-    candidates = {
-        t["name"] for t in manifest["tools"]
-        if t.get("created_by_task", "") != task_id
-    }
-    if not candidates:
-        return 0
-
-    # Tools already counted as reused don't count as inspired
-    reused_tools = {
-        t["name"] for t in manifest["tools"]
-        if task_id in t.get("reused_in_tasks", [])
-    }
-
-    inspired: set[str] = set()
-
-    for event in trace.iter_events(trace.output_path):
-        if event["event_type"] == "action":
-            tool = event["data"].get("tool", "")
-            args = event["data"].get("args", {})
-
-            if tool == "read_file":
-                path = args.get("path", "")
-                for name in candidates:
-                    if f"library/{name}" in path and name not in reused_tools:
-                        inspired.add(name)
-
-            elif tool == "execute_command":
-                cmd = args.get("command", "")
-                for name in candidates:
-                    if name in reused_tools:
-                        continue
-                    if f"library/{name}" in cmd or f"library.{name}" in cmd:
-                        inspired.add(name)
-
-    return len(inspired)
-
-
 def _dispatch_action(
     name: str,
     args: dict[str, Any],
@@ -479,7 +430,11 @@ def _dispatch_action(
     trace: TraceLog,
 ) -> dict[str, Any]:
     if name == "execute_command":
-        return env.execute_command(args.get("command", ""))
+        command = args.get("command", "")
+        match = re.search("oracle|ground_truth", command, re.IGNORECASE)
+        if match:
+            trace.log("oracle_reference", {"match": match[0], "offset": match.start()})
+        return env.execute_command(command)
     elif name == "read_file":
         return env.read_file(args.get("path", ""))
     elif name == "write_file":
@@ -495,7 +450,6 @@ def _dispatch_action(
                 example_usage=args.get("example_usage"),
                 created_by_task=task_spec.task_id,
             )
-            trace.log("tool_registered", {"name": args.get("name", "")})
             return result
         return {"error": "Tool library not available for this task."}
     elif name == "browse_library":
@@ -508,6 +462,17 @@ def _dispatch_action(
         return {"status": "declined", "reason": args.get("reason", "")}
     else:
         return {"error": f"Unknown action: {name}"}
+
+
+def _checkpoint_context(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A checkpoint can occur midway through a batch of tool calls.
+
+    Send the recent activity as context, without opening a tool-call exchange
+    that would require results for calls we have not processed yet.
+    """
+    recent = messages[1:][-4:]
+    context = json.dumps(recent, ensure_ascii=False)
+    return [messages[0], {"role": "user", "content": "Recent activity (JSON): " + context}]
 
 
 def _trim_messages(messages: list[dict[str, Any]]) -> None:
@@ -523,9 +488,18 @@ def _trim_messages(messages: list[dict[str, Any]]) -> None:
             if isinstance(content, str) and len(content) > MAX_TOOL_RESULT_CHARS:
                 msg["content"] = content[:MAX_TOOL_RESULT_CHARS] + "\n... [truncated]"
 
-    # Drop old messages beyond the window (always keep system prompt at [0])
     if len(messages) > MAX_CONTEXT_MESSAGES + 1:
-        del messages[1 : len(messages) - MAX_CONTEXT_MESSAGES]
+        # Retain the task kickoff, skipping the optional preflight exchange.
+        cut = len(messages) - MAX_CONTEXT_MESSAGES
+        prefix = [messages[0]]
+        kickoff = next((m for m in messages[1:cut] if m["role"] == "user"
+                        and m.get("content", "").startswith("Begin")), None)
+        if kickoff is not None:
+            prefix.append(kickoff)
+            cut += 1
+        while cut < len(messages) and messages[cut]["role"] == "tool":
+            cut += 1
+        messages[:] = prefix + messages[cut:]
 
 
 def _model_slug(model: str) -> str:
