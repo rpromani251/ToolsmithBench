@@ -124,3 +124,35 @@ def test_docker_registration_and_verifier_mounts(directory, tmp_path, monkeypatc
     assert any(part.endswith("dst=/oracle,readonly") for part in verifier)
     assert verifier[-5:] == ["/oracle/verify.py", "--workspace", "/workspace",
                              "--ground-truth", "/oracle/truth.json"]
+
+
+@pytest.mark.skipif(not environment.docker_image(), reason="requires a configured Docker image")
+def test_live_docker_isolation(tmp_path, monkeypatch):
+    """Check real container behavior in CI without a provider or network request."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-key")
+    host_only = tmp_path / "ground_truth.json"
+    host_only.write_text("{}")
+    src = tmp_path / "src"
+    src.mkdir()
+    env = environment.DockerEnvironment(src)
+    env.setup()
+    try:
+        result = env.execute_command(f"""python3 - <<'PY'
+import os
+import socket
+from pathlib import Path
+from pysat.solvers import Glucose3
+assert Path.cwd() == Path.home() == Path("/workspace")
+assert not Path({str(host_only)!r}).exists()
+assert not Path("/oracle").exists()
+assert "OPENROUTER_API_KEY" not in os.environ
+assert {{name for _, name in socket.if_nameindex()}} == {{"lo"}}
+assert os.statvfs("/").f_flag & os.ST_RDONLY
+with Glucose3(bootstrap_with=[[1]]) as solver:
+    assert solver.solve()
+Path("shared").write_text("persisted")
+PY""")
+        assert result["returncode"] == 0, result
+        assert env.execute_command("cat shared")["stdout"] == "persisted"
+    finally:
+        env.teardown()
