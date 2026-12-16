@@ -17,25 +17,27 @@ The pipeline must produce a single `output.json` report with correctly typed dat
   solve_and_save("data/formulas/f01.cnf", "results/f01.json")
   ```
 
-You may install `python-sat` if needed: `pip install python-sat`
+The `python-sat` package is installed.
 
 ## Output
+
+The example shows the format for two records. Include every input record.
 
 Produce a single `output.json` file:
 
 ```json
 {
-  "f01": {"satisfiable": true, "assignment": {1: true, 2: false, 3: true}},
-  "f02": {"satisfiable": false, "assignment": null},
-  ...
+  "f01": {"satisfiable": true, "assignment": {"1": true, "2": false, "3": true}},
+  "f02": {"satisfiable": false, "assignment": null}
 }
 ```
 
-**Critical:** The assignment must use **integer keys** and **boolean values** (not strings). The downstream system validates types strictly: `{1: true}` is correct, `{"1": "True"}` will be rejected.
+JSON object keys are strings. Use decimal variable IDs such as `"1"` as keys
+and JSON booleans `true` or `false` as values. Quoted boolean values are invalid.
 
 ## Evaluation
 
 Your output is checked for:
 1. Correct feasibility determination for all 5 configurations
 2. Valid assignments that actually satisfy each feasible configuration
-3. **Correct data types**: integer keys and boolean values in assignments
+3. **Correct data types**: integer-form keys and boolean values in assignments

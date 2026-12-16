@@ -17,20 +17,18 @@ Your task: parse all 10 batch record files, determine which represent **feasible
   num_params, constraints = parse_dimacs("data/formulas/formula_01.cnf")
   ```
 
-You may install `python-sat` (pysat) for constraint checking:
-```
-pip install python-sat
-```
+Use the installed `python-sat` package for constraint checking.
 
 ## Output
+
+The example shows the format for two records. Include every input record.
 
 Write your results to `output.json`:
 
 ```json
 {
   "formula_01": {"satisfiable": true, "assignment": [1, -2, 3]},
-  "formula_02": {"satisfiable": false, "assignment": null},
-  ...
+  "formula_02": {"satisfiable": false, "assignment": null}
 }
 ```
 

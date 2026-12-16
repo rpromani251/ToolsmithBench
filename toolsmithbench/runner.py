@@ -40,7 +40,11 @@ def build_system_prompt(task_spec: TaskSpec, workspace: Path, library: ToolLibra
 
     parts = [
         "You are an expert software engineer solving a benchmark task.",
-        "You have access to a workspace directory with files and tools.",
+        f"You have up to {task_spec.step_limit} action turns. Work in the task workspace.",
+        "Commands run offline without network access. Python, python-sat and pytest are installed.",
+        "Each command starts a new shell. Save work in files under the workspace root.",
+        "You may inspect, repair or write tools. Test the solution before submitting.",
+        "Write the requested output to disk. A submit explanation alone does not create files.",
         "",
         "## Task Instructions",
         instructions,
@@ -67,38 +71,15 @@ def build_system_prompt(task_spec: TaskSpec, workspace: Path, library: ToolLibra
         parts.append(library.tool_summary())
         parts.append("")
         parts.extend([
-            "### IMPORTANT: Tool Authoring & Reuse",
-            "",
-            "This benchmark evaluates your ability to **author reusable tools** and **import them** in later tasks.",
-            "",
-            "#### Authoring (when you write something useful):",
-            "- Register it with `register_tool` including description, tags, test code, and `example_usage`.",
-            "- The `example_usage` field should be a short snippet showing how to import and call the tool.",
-            "  This helps future episodes compose tools correctly without reading source code.",
-            "- Write the tool as a **clean, importable Python module** with a clear function signature.",
-            "- Tools persist across episodes in the `library/` directory.",
-            "",
-            "#### Reuse (when the library has relevant tools):",
-            "- **IMPORT the tool directly** — do NOT read the source and rewrite the logic inline.",
-            "- Use: `from library.tool_name.tool import function_name`",
-            "- Or: `import importlib; mod = importlib.import_module('library.tool_name.tool')`",
-            "- The library is mounted at `library/` in your workspace. Each tool is at `library/<name>/tool.py`.",
-            "- Importing saves tokens and steps vs reimplementing. This amortization is a key metric.",
-            "",
-            "#### Anti-pattern (DO NOT do this):",
-            "- Reading `library/tool_name/tool.py` and then writing the same logic inline in a heredoc.",
-            "- This wastes tokens and defeats the purpose of persistent tooling.",
-            "",
-            "#### Composing multiple tools:",
-            "- For compound constraints, write a **solver script** that imports multiple library tools.",
-            "- Wire each tool's output into the next tool's input. Check the Composition Guide in the library summary.",
-            "- Test the composed solution before submitting — composition bugs (wrong variable mapping,",
-            "  mismatched adjacency graphs) are the most common failure mode.",
-            "",
-            "#### Workflow:",
-            "1. `browse_library` → check what's available (read the Composition Guide)",
-            "2. If tools fit: **import and compose them** in a solver script",
-            "3. If nothing fits: solve the task, then `register_tool` with `example_usage` for future episodes",
+            "Use browse_library to inspect available signatures and examples.",
+            "Choose whether to reuse, adapt or build tools based on the task.",
+            "Previously registered tools are mounted at library/<name>/tool.py.",
+            "Import them with from library.<name>.tool import <function>.",
+            "To share a reusable module with later tasks, call register_tool with its source,",
+            "description, tags, example_usage and self-contained test_code.",
+            "Tests run separately from the task. For example, use from tool import my_function",
+            "and assert expected behavior. Check the registration result for errors.",
+            "Registration updates future workspaces. Save a local copy to use new code now.",
             "",
         ])
 
@@ -134,10 +115,11 @@ def run_task(
     *, budget: ApprovedRun | None = None,
 ) -> dict[str, Any]:
     """Execute a single task and return scores."""
+    suffix = f"_{task_spec.instance_id}" if task_spec.instance_id else ""
     trace = TraceLog(
         task_id=task_spec.task_id,
         model=model,
-        output_path=output_dir / "traces" / f"{task_spec.task_id}_{_model_slug(model)}.jsonl",
+        output_path=output_dir / "traces" / f"{task_spec.task_id}_{_model_slug(model)}{suffix}.jsonl",
     )
 
     environment = DockerEnvironment if docker_image() else DirectoryEnvironment
@@ -215,18 +197,10 @@ def _run_task_inner(
 
     # Begin action loop
     begin_msg = "Begin working on the task. Use the available tools."
-    if lib_available and task_spec.episode and task_spec.episode.episode_number > 1:
+    if task_spec.episode:
         begin_msg += (
-            f"\n\nThis is Episode {task_spec.episode.episode_number} of "
-            f"{task_spec.episode.total_episodes}. Start by running `browse_library` "
-            "to check for reusable tools from previous episodes. "
-            "If a library tool is relevant, **import it** (`from library.tool_name.tool import func`) "
-            "rather than reimplementing its logic. This saves tokens and is a key evaluation metric."
-        )
-    elif lib_available:
-        begin_msg += (
-            "\n\nRemember: if you fix or author any tools, register them to the "
-            "library with `register_tool` so they persist for future tasks."
+            f" This is episode {task_spec.episode.episode_number} of "
+            f"{task_spec.episode.total_episodes}."
         )
     messages.append({
         "role": "user",
@@ -407,12 +381,17 @@ def _run_task_inner(
         confidence_preflight=confidence_preflight,
         confidence_submission=confidence_submission,
     )
+    scores["condition"] = "lib_on" if lib_available else "lib_off"
+    if task_spec.instance_id:
+        scores.update(instance_id=task_spec.instance_id, difficulty=task_spec.difficulty)
+    if verifier_result.get("error"):
+        scores.update(invalid=True, error=verifier_result["error"])
     trace.log("scores", scores)
 
     # Save library snapshot
     if library:
         snapshot = library.snapshot()
-        snapshot_path = output_dir / "library_snapshots" / f"{task_spec.task_id}_{_model_slug(model)}.json"
+        snapshot_path = output_dir / "library_snapshots" / trace.output_path.with_suffix(".json").name
         snapshot_path.parent.mkdir(parents=True, exist_ok=True)
         snapshot_path.write_text(json.dumps(snapshot, indent=2))
 

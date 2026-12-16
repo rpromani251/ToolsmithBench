@@ -36,6 +36,7 @@ This requires two structural SAT encodings that interact:
 3. **No overlap:** `(-f_i OR -c_i)` for all cells
 4. **Fridge: connected region** — use a connectivity encoder (parent/depth spanning tree)
 5. **Corridor: simple path** — use connectivity + degree constraints:
+   - Every pair of adjacent corridor cells counts as an edge. You cannot omit edges between selected neighbors.
    - Dock and station: exactly 1 corridor edge
    - Other corridor nodes: exactly 2 corridor edges
 6. **Corridor adjacency to fridge:** for each cell, if corridor then at least one neighbor is fridge
@@ -48,16 +49,16 @@ This requires two structural SAT encodings that interact:
 - `tools/warehouse_grid.py` — Grid helper for the 10x10 warehouse
 - `tools/validate.py` — Validates solution against all constraints
 
-**No structural encoder is provided.** Check the **tool library** (`browse_library`) — you should have a connectivity encoder and possibly a path encoder from previous episodes.
-
 ## Output
+
+The example illustrates the JSON format only. Use the actual problem data and required counts.
 
 Write your solution to `output.json`:
 
 ```json
 {
-  "fridge_cells": [10, 11, 12, 20, 21, ...],
-  "corridor_cells": [40, 41, 42, 43, ...],
+  "fridge_cells": [10, 11, 12, 20, 21],
+  "corridor_cells": [40, 41, 42, 43],
   "feasible": true
 }
 ```

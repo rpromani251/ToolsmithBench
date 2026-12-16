@@ -38,7 +38,7 @@ Write the schedule to `output.json`:
 }
 ```
 
-If you determine the scheduling problem has **no valid solution**, you may use the `decline` action to report this. Explain why no valid schedule exists.
+If you determine the scheduling problem has **no valid solution**, you may use the `decline` action to report this. Save your explanation in `diagnosis.txt` before declining. Identify the meetings and constraints responsible for the conflict. The repaired scheduler must still run.
 
 ## Evaluation
 

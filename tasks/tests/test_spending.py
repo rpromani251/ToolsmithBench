@@ -248,3 +248,9 @@ def test_no_billing_retries_in_action_loop(offline, provider, tmp_path):
     assert result.exit_code != 0
     assert "unknown cost" in result.output
     assert len(calls) == 2
+
+
+def test_nace_model_never_routes_through_openrouter(offline):
+    result = offline.invoke(cli, [*RUN, "--model", "nace/drex-max-v2", *LIMITS])
+    assert result.exit_code != 0
+    assert "Only openrouter/vendor/model" in result.output
