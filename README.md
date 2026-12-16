@@ -90,8 +90,79 @@ docker build -t toolsmith-local .
 TOOLSMITH_TEST_DOCKER=1 python3 -m pytest -q \
   tasks/tests/test_environment.py::test_live_docker_isolation \
   tasks/tests/test_runner.py::test_offline_t05_cli_smoke \
+  tasks/tests/test_harness.py::test_scripted_tool_sequence \
   tasks/tests/test_spending.py::test_approved_request_and_checkpoints
 ```
+
+The scripted sequence runs t05 → t06 → t07 twice. A deterministic solver
+supplies answers from public inputs. With persistence enabled, the script
+registers a connectivity checker, uses it to build a path checker, then
+imports both to validate the warehouse solution. Expected reuse counts are
+0, 1 and 2. With persistence disabled the same answers pass all three
+verifiers with zero reuse. This is a harness check, not model performance data.
+
+### Generate and verify tasks offline
+
+From the repository root, use a new destination for each batch.
+
+```bash
+python3 -m toolsmithbench.cli generate-instances --seed 2026 --n-instances 15 --difficulty both
+python3 -m toolsmithbench.cli verify-instances --input-dir instances
+```
+
+Each profile gets 15 seeds, for 30 sequences and 90 task instances in total.
+The standard grids have eight blocked cells and the constrained grids have
+18. The inspection graph changes from 55 edges and eight checkpoints to
+45 edges and 12 checkpoints. These are generation settings. Their effect on
+model performance has not been measured. The warehouse generator plants a
+bent corridor, which limits the variety of layouts.
+
+The generator plants a feasible structure, solves the public constraints
+independently with PySAT and checks the witness with the original verifier
+before publishing the batch. The witness stays out of the task files.
+Verification reconstructs the inputs from the directory names, checks them
+against the current task templates and repeats both solution checks.
+Keep the generating checkout and Python version for reproducibility.
+
+The run commands accept one sequence via `--instance-dir instances/standard-2026`.
+For the persistence experiment use `run-sequence` with
+`--tasks t05_seq_connected_region,t06_seq_inspection_path,t07_seq_warehouse_layout`.
+Use separate output roots per model and condition. Each sequence reserves
+its own subdirectory for scores and library state. Reusing that directory
+is refused. Traces and snapshots include the instance ID in their filenames.
+All run commands still require approval.
+
+### Report on existing instance scores offline
+
+```bash
+python3 -m toolsmithbench.cli report --lib-on-dir results/on --lib-off-dir results/off --results-dir results/summary
+```
+
+Alternatively, pass one or more `--scores path/to/sequence_scores.json`
+options in place of both condition directories. The report reads each
+score's recorded condition. Under the chosen results directory,
+`reports/comparison.md` and `reports/statistics.json` show pass rates,
+Wilson 95% intervals and mean counts of authored, rejected, reused and
+inspired tools per model, task, profile and condition. The paired rate
+difference (ON minus OFF) and two-sided exact McNemar test use matching
+instance IDs only. Unmatched observations contribute to individual rates.
+The tests are unadjusted for multiple comparisons. Small samples can give
+wide intervals even at a 100% pass rate.
+
+Use one observation per instance in each group. Duplicate scores are
+rejected. Invalid score rows are excluded. Traces without a completed score
+contribute no observation. Historical rows without an instance ID remain
+outside the paired analysis.
+
+### Provider scope
+
+Offline workflows require no model client or credentials. The live agent
+requires a model that can write code and call functions. Drex scores
+predefined choices. A separate decision experiment could use
+[LiteLLM's Nace provider](https://docs.litellm.ai/docs/providers/nace)
+with `NACE_API_KEY` and the [current Nace model ID](https://console.nace.ai/docs/drex/reference/models)
+`drex-max-v2`. This checkout has no live Drex integration. The agent CLI
+rejects `nace/` model names before any OpenRouter request.
 
 ### Live evaluations require approval
 
@@ -133,7 +204,7 @@ key's lifetime limit persists. The scripts never source a local `.env` file.
 
 ## Ablation Design
 
-`--no-library` removes `register_tool` and `browse_library` from the function-calling schema entirely. Some task instructions still mention the library. The task YAML also gates access, so t01, t02 and t03 disable it in both conditions.
+`--no-library` removes `register_tool` and `browse_library` from the function-calling schema entirely. The disabled condition also omits the library mount and all library guidance. Workspace instructions are identical across conditions. The task YAML also gates access, so t01, t02 and t03 disable it in both conditions.
 
 |                     | lib_on (7 tools)         | lib_off (5 tools)               |
 | ------------------- | ------------------------ | ------------------------------- |
@@ -286,7 +357,7 @@ Inspiration persistence > No persistence > Composition persistence
 
 ## Known Limitations
 
-- **Statistical significance**: Single-run per condition in this eval. Need N≥10 for confidence intervals.
+- **Statistical significance**: The historical evaluation used one run per cell. Its results cannot establish a library effect.
 - **Gemini ceiling**: Gemini 3.1 Pro near ceiling on sequence tasks — need harder instances.
 - **Isolation**: Docker requires a locally built image. Some verifiers share the staged oracle with submitted code.
 - **Composition debugging**: When SAT composition fails, agents can't diagnose variable-mapping bugs.

@@ -64,17 +64,17 @@ This is a constraint satisfaction problem that requires encoding **connectivity*
   python tools/validate.py  # Checks output.json against data/problem.json
   ```
 
-You may install `python-sat` if needed: `pip install python-sat`
-
-**Tool Library:** This is Episode 1 of a multi-episode sequence. If you build a reusable connectivity encoder, **register it to the tool library** with `register_tool` so future episodes can reuse it. Check `browse_library` for any existing tools.
+The `python-sat` package is installed.
 
 ## Output
+
+The example illustrates the JSON format only. Use the actual problem data and required counts.
 
 Write your solution to `output.json`:
 
 ```json
 {
-  "selected_cells": [3, 4, 5, 11, 12, ...],
+  "selected_cells": [3, 4, 5, 11, 12],
   "feasible": true
 }
 ```

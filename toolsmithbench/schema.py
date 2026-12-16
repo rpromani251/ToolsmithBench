@@ -53,6 +53,8 @@ class TaskSpec:
     episode: EpisodeInfo | None = None
     step_limit: int = 30
     task_dir: Path = field(default_factory=lambda: Path("."))
+    instance_id: str | None = None
+    difficulty: str | None = None
 
     @property
     def workspace_dir(self) -> Path:
@@ -83,4 +85,6 @@ class TaskSpec:
             episode=episode,
             step_limit=data.get("step_limit", 30),
             task_dir=task_dir,
+            instance_id=data.get("instance_id"),
+            difficulty=data.get("difficulty"),
         )

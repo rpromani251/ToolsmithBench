@@ -34,7 +34,7 @@ This is a constraint satisfaction problem that requires encoding both **connecti
    - Source and target: exactly 1 incident edge on the path
    - All other selected nodes: exactly 2 incident edges on the path
    - Non-selected nodes: 0 incident edges
-6. **Connectivity:** all selected nodes must be connected (reachable from source through selected edges)
+6. **Connectivity:** all selected nodes must be connected (reachable from source through selected edges only, even if other graph edges connect the same nodes)
 7. Solve and extract the path
 
 ## Available Tools
@@ -55,18 +55,16 @@ This is a constraint satisfaction problem that requires encoding both **connecti
   python tools/validate.py
   ```
 
-**No connectivity encoder is provided.** Check the **tool library** (`browse_library`) — you may have a connectivity encoder from Episode 1. You'll also need degree constraints (cardinality on incident edges per node).
-
-If you build a reusable simple-path encoder, **register it to the library** for future episodes.
-
 ## Output
+
+The example illustrates the JSON format only. Use the actual problem data and required counts.
 
 Write your solution to `output.json`:
 
 ```json
 {
-  "path_nodes": [0, 5, 3, 12, 7, ...],
-  "path_edges": [[0, 5], [5, 3], [3, 12], ...],
+  "path_nodes": [0, 5, 3, 12, 7],
+  "path_edges": [[0, 5], [5, 3], [3, 12], [12, 7]],
   "feasible": true
 }
 ```
