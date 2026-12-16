@@ -14,6 +14,7 @@ from .llm import AGENT_TOOLS, LLMAdapter
 from .schema import TaskSpec
 from .scorer import compute_scores
 from .spending import ApprovedRun, SpendingError
+from .strategy import Strategy
 from .tracer import TraceLog
 from .verifier import ScriptVerifier
 
@@ -112,7 +113,7 @@ def run_task(
     library: ToolLibrary | None,
     output_dir: Path,
     enable_confidence: bool = True,
-    *, budget: ApprovedRun | None = None,
+    *, budget: ApprovedRun | None = None, strategy: Strategy | None = None,
 ) -> dict[str, Any]:
     """Execute a single task and return scores."""
     suffix = f"_{task_spec.instance_id}" if task_spec.instance_id else ""
@@ -129,7 +130,9 @@ def run_task(
     try:
         if isinstance(env, DockerEnvironment):
             env.preflight()
-        return _run_task_inner(task_spec, model, library, output_dir, enable_confidence, trace, env, workspace, budget)
+        return _run_task_inner(
+            task_spec, model, library, output_dir, enable_confidence, trace, env, workspace, budget, strategy
+        )
     except SpendingError as exc:
         trace.log("spending_stopped", {"reason": str(exc), "invalid": True})
         trace.finalize()
@@ -152,6 +155,7 @@ def _run_task_inner(
     env: DirectoryEnvironment,
     workspace: Path,
     budget: ApprovedRun | None,
+    strategy: Strategy | None = None,
 ) -> dict[str, Any]:
     lib_available = library is not None and task_spec.tool_library_enabled
 
@@ -163,8 +167,31 @@ def _run_task_inner(
     # Select tool set based on library availability
     tools = AGENT_TOOLS if lib_available else AGENT_TOOLS_NO_LIBRARY
 
-    llm = LLMAdapter(model, budget=budget)
     system_prompt = build_system_prompt(task_spec, workspace, library if lib_available else None)
+    decision = None
+    original_names = set()
+    if strategy is None:
+        llm = LLMAdapter(model, budget=budget)
+    else:
+        if not lib_available or not task_spec.episode or budget is not None or enable_confidence:
+            raise ValueError("A comparison requires a library sequence without external budgets or checkpoints")
+        llm = strategy.generator
+        available = library.browse()
+        original_names = {tool["name"] for tool in available}
+        # Only public inputs and tool metadata enter the selection prompt.
+        decision = strategy.choose({
+            "task": task_spec.task_id,
+            "instructions": (workspace / task_spec.instructions_file).read_text(),
+            "problem": json.loads((workspace / "data/problem.json").read_text()),
+            "remaining": task_spec.episode.total_episodes - task_spec.episode.episode_number + 1,
+            "tools": [
+                {k: tool[k] for k in ("name", "description", "signature", "tags", "verified")}
+                for tool in available
+            ],
+        })
+        trace.log("strategy_decision", decision)
+        choice = decision["choice"]
+        system_prompt += f"\nAssigned strategy: {choice}\n{decision['options'][choice]}"
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
@@ -210,6 +237,7 @@ def _run_task_inner(
     agent_action = "step_limit"
     steps = 0
     tools_authored = 0
+    verified_new = set()
     tools_rejected = 0
     tools_reused = 0
     tools_inspired = 0
@@ -229,6 +257,8 @@ def _run_task_inner(
         except SpendingError:
             raise
         except Exception as e:
+            if strategy is not None:
+                raise
             trace.log("llm_error", {"step": step, "error": str(e)})
             # Retry once after brief pause
             time.sleep(2)
@@ -278,6 +308,12 @@ def _run_task_inner(
             trace.log("action", action)
 
             result = _dispatch_action(name, args, env, library if lib_available else None, task_spec, trace)
+            if decision is not None and name == "register_tool" and "registered" in result:
+                # Avoid exposing host paths containing the comparison arm.
+                result.pop("path", None)
+                registered = result["registered"]
+                if result.get("verified") and registered not in original_names:
+                    verified_new.add(registered)
             trace.log("action_result", {"step": step, "tool": name, "result": _truncate_result(result)})
 
             messages.append({
@@ -382,6 +418,14 @@ def _run_task_inner(
         confidence_submission=confidence_submission,
     )
     scores["condition"] = "lib_on" if lib_available else "lib_off"
+    if decision is not None:
+        scores["decision"] = decision
+        scores["verified_new_tools"] = sorted(verified_new)
+        scores["strategy_followed"] = {
+            "inline": not (tools_authored or tools_rejected or tools_reused),
+            "write_new": bool(verified_new),
+            "reuse": tools_reused > 0 and not (tools_authored or tools_rejected),
+        }[decision["choice"]]
     if task_spec.instance_id:
         scores.update(instance_id=task_spec.instance_id, difficulty=task_spec.difficulty)
     if verifier_result.get("error"):

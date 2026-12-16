@@ -18,6 +18,12 @@ MAX_INPUT = 262_144
 INPUT_PRICE = Decimal("0.00000004")  # USD per input token, Nace model reference
 
 
+PILOT_OBJECTIVE = (
+    "Maximize tasks passing every connectivity check across this sequence. "
+    "Break ties by minimizing total new Python source bytes. Choose the next action."
+)
+
+
 class DecisionError(RuntimeError):
     """Stop this pilot without another request."""
 
@@ -118,7 +124,7 @@ class NaceSession:
         self._send = _load_sdk()
         self._remaining = requests
 
-    def decide(self, state, options):
+    def decide(self, state, options, *, instructions: str = PILOT_OBJECTIVE):
         if self._remaining < 1:
             raise DecisionError("No approved Nace requests remaining.")
         remaining, self._remaining = self._remaining - 1, 0
@@ -135,8 +141,7 @@ class NaceSession:
                     {
                         "type": "choice",
                         "name": "action",
-                        "instructions": "Maximize tasks passing every connectivity check across this sequence. "
-                        "Break ties by minimizing total new Python source bytes. Choose the next action.",
+                        "instructions": instructions,
                         "choices": [
                             {"value": key, "description": desc} for key, desc in options.items()
                         ],

@@ -90,6 +90,7 @@ docker build -t toolsmith-local .
 TOOLSMITH_TEST_DOCKER=1 python3 -m pytest -q \
   tasks/tests/test_environment.py::test_live_docker_isolation \
   tasks/tests/test_runner.py::test_offline_t05_cli_smoke \
+  tasks/tests/test_comparison.py::test_offline_comparison \
   tasks/tests/test_harness.py::test_scripted_tool_sequence \
   tasks/tests/test_spending.py::test_approved_request_and_checkpoints
 ```
@@ -169,12 +170,28 @@ output describes connectivity checks on prepared implementations. The
 optional decision client uses LiteLLM directly with Nace and has a separate
 interactive approval. The live coding agent still rejects `nace/` model IDs.
 
-### Live coding agent evaluations require approval
+### Three-way coding-agent comparison
+
+The [matched comparison](THREE_WAY.md) runs the same t05 → t06 → t07
+sequence with strategy selection by the coding model, Drex, or a fixed
+rule. All three start with separate empty libraries. The command below
+uses scripted responses throughout and requires the Docker image described
+above. Choose a fresh output directory.
+
+```bash
+python3 -m toolsmithbench.cli compare-strategies --seed 2026 --output-dir results/three-way/demo
+```
+
+The local coding adapter accepts tool calls from a loopback chat server.
+Drex remains simulated unless separately approved. This command uses no
+OpenRouter adapter.
+
+### OpenRouter coding agent evaluations require approval
 
 Live calls are disabled by default. A saved key, environment variable or
 piped input cannot approve a command. The model adapter runs on the host.
 It sends requests directly to OpenRouter over HTTPS with HTTPX to avoid
-implicit SDK retries and alternative provider endpoints. Live coding agent evaluations
+implicit SDK retries and alternative provider endpoints. The `run`, `run-all` and `run-sequence` commands
 accept only `openrouter/vendor/model` identifiers.
 
 1. Build the Docker image above. Keep `TOOLSMITH_UNSAFE_LOCAL` unset.

@@ -105,6 +105,7 @@ class ToolLibrary:
         library_dir: Path,
         *,
         verification_timeout: int = 30,
+        enable_embeddings: bool = True,
         trace_path: Path | None = None,
         abstraction_assessor: Callable[..., dict[str, Any]] | None = None,
     ):
@@ -117,6 +118,7 @@ class ToolLibrary:
         self._embedding_index_path = self.library_dir / "embedding_index.json"
         self._trace_path = trace_path or (self.library_dir / "library_trace.jsonl")
         self._verification_timeout = verification_timeout
+        self._enable_embeddings = enable_embeddings
         self._abstraction_assessor = abstraction_assessor
         self._attempt_counters: dict[str, int] = {}
         self._embedding_backend: str | None = None
@@ -720,7 +722,7 @@ class ToolLibrary:
             self._embedding_index_path.unlink()
 
     def _load_sentence_transformer(self) -> Any | None:
-        if self._embedding_backend == "sentence-transformers-unavailable":
+        if not self._enable_embeddings or self._embedding_backend == "sentence-transformers-unavailable":
             return None
         try:
             from sentence_transformers import SentenceTransformer
