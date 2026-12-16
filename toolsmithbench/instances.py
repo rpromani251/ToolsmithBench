@@ -219,7 +219,7 @@ def ground_truth(task, problem):
     return {key: problem[key] for key in fields}
 
 
-def validate_solution(task: str, problem: dict, answer: dict) -> None:
+def evaluate_solution(task: str, problem: dict, answer: dict) -> dict:
     """Cross-check against the original trusted oracle, never code from a data bundle."""
     if task not in TASKS:
         raise ValueError("Unknown task")
@@ -229,8 +229,12 @@ def validate_solution(task: str, problem: dict, answer: dict) -> None:
         (root / "output.json").write_text(json.dumps(answer))
         truth = root / "ground_truth.json"
         truth.write_text(json.dumps(ground_truth(task, problem)))
-        if not verify(root, truth)["passed"]:
-            raise ValueError(f"{task} oracle rejected the SAT witness")
+        return verify(root, truth)
+
+
+def validate_solution(task: str, problem: dict, answer: dict) -> None:
+    if not evaluate_solution(task, problem, answer)["passed"]:
+        raise ValueError(f"{task} oracle rejected the SAT witness")
 
 
 def _json(value):
