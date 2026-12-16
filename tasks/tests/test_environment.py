@@ -156,3 +156,34 @@ PY""")
         assert env.execute_command("cat shared")["stdout"] == "persisted"
     finally:
         env.teardown()
+
+
+@pytest.mark.parametrize("image", [None, ""])
+def test_default_sandbox_is_docker(monkeypatch, image):
+    monkeypatch.delenv("TOOLSMITH_UNSAFE_LOCAL", raising=False)
+    if image is None:
+        monkeypatch.delenv("TOOLSMITH_DOCKER_IMAGE", raising=False)
+    else:
+        monkeypatch.setenv("TOOLSMITH_DOCKER_IMAGE", image)
+    assert environment.docker_image() == "toolsmith-local"
+
+
+def test_docker_unavailable_aborts_before_first_model_call(monkeypatch, tmp_path):
+    from toolsmithbench import runner
+    from toolsmithbench.registry import load_task
+
+    monkeypatch.delenv("TOOLSMITH_UNSAFE_LOCAL", raising=False)
+    monkeypatch.setenv("TOOLSMITH_DOCKER_IMAGE", "missing-image")
+
+    def unavailable(cmd, **kwargs):
+        assert cmd[:2] == ["docker", "run"]
+        return subprocess.CompletedProcess(cmd, 125, "", "image unavailable")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("tried a model before checking Docker")
+
+    monkeypatch.setattr(subprocess, "run", unavailable)
+    monkeypatch.setattr(runner.LLMAdapter, "chat", unexpected)
+    spec = load_task(Path(__file__).parents[1] / "t05_seq_connected_region")
+    with pytest.raises(RuntimeError, match="Docker"):
+        runner.run_task(spec, "offline", None, tmp_path)

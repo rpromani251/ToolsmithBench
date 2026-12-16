@@ -6,11 +6,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Load API key
-if [ -f .env ]; then
-    export $(grep -v '^#' .env | xargs)
-fi
-
 echo "═══════════════════════════════════════════════════════"
 echo " DEMO 2: Tests → Ablation Flag → Results → Confidence"
 echo "═══════════════════════════════════════════════════════"
@@ -27,7 +22,7 @@ read -p "Press Enter to continue..."
 echo ""
 echo "── Step 2: Ablation flag ──"
 echo ""
-toolsmith run --help | grep -A2 "no-library"
+python3 -m toolsmithbench.cli run --help | grep -A2 "no-library"
 echo ""
 echo "  → Removes register_tool and browse_library from the agent's tool schema."
 echo "  → Agent doesn't know the library exists. 7 tools → 5 tools."

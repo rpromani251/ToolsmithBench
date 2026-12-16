@@ -12,13 +12,22 @@ from pathlib import Path
 from typing import Any
 
 
+class SandboxError(RuntimeError):
+    """The configured sandbox could not run. Never fall back to host execution."""
+
+
 def docker_image() -> str | None:
-    return os.environ.get("TOOLSMITH_DOCKER_IMAGE") or None
+    image = os.environ.get("TOOLSMITH_DOCKER_IMAGE", "").strip()
+    if image.startswith("-"):
+        raise SandboxError("Invalid Docker image name")
+    if not image and os.environ.get("TOOLSMITH_UNSAFE_LOCAL") == "1":
+        return None
+    return image or "toolsmith-local"
 
 
 def run_process(
     argv: list[str], workspace: Path, timeout: int, *,
-    image: str | None = None, oracle: Path | None = None,
+    image: str | None, oracle: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a shell, registration test or verifier with a private home."""
     if not image:
@@ -40,12 +49,14 @@ def run_process(
         cmd.extend(["--mount", f"type=bind,src={oracle.resolve()},dst=/oracle,readonly"])
     try:
         result = subprocess.run([*cmd, image, *argv], check=False, capture_output=True, text=True, timeout=timeout)
+    except OSError as exc:
+        raise SandboxError("Docker is required. Install Docker and build the sandbox image.") from exc
     except subprocess.TimeoutExpired:
         # Killing the Docker client alone can leave the container running.
         subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True, timeout=10)
         raise
     if result.returncode == 125:
-        raise RuntimeError(f"Docker failed to start: {result.stderr[:500]}")
+        raise SandboxError(f"Docker failed to start: {result.stderr[:500]}")
     return result
 
 
@@ -151,4 +162,13 @@ class DockerEnvironment(DirectoryEnvironment):
         super().__init__(workspace_src)
         self.image = docker_image()
         if not self.image:
-            raise ValueError("Set TOOLSMITH_DOCKER_IMAGE to a locally built image")
+            raise SandboxError("Docker explicitly disabled")
+
+    def preflight(self) -> None:
+        """Check the image and workspace mount before starting any model work."""
+        result = self.execute_command(
+            'test -w /workspace && python3 -c "import pysat.solvers, pytest"',
+            timeout=30,
+        )
+        if result["returncode"] != 0:
+            raise SandboxError(f"Docker preflight failed: {result['stderr'][:500]}")

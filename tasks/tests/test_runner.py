@@ -217,13 +217,14 @@ def test_oracle_trace_flag_before_truncation(simulate):
 
 def test_offline_t05_cli_smoke(monkeypatch, tmp_path):
     """Exercise the Click entry point without any provider or provider credentials."""
+    import httpx
     from click.testing import CliRunner
 
     from toolsmithbench.cli import cli
-    from toolsmithbench.llm import litellm
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setattr(litellm, "completion", lambda **kw: pytest.fail("unexpected model call"))
+    monkeypatch.setattr(httpx.Client, "send", lambda *a, **kw: pytest.fail("unexpected HTTP"))
+    monkeypatch.setattr("toolsmithbench.cli._approve", lambda *a: None)
     # A connected region for the fixed t05 workspace, used as a known-good fixture.
     command = """python3 - <<'PYTHON'
 import json

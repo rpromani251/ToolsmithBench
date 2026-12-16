@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Benchmark harness for evaluating LLM agents as tool authors"
 requires-python = ">=3.11"
 dependencies = [
-    "litellm>=1.35",
+    "httpx>=0.27,<1",
     "pyyaml>=6.0",
     "click>=8.1",
     "rich>=13.0",

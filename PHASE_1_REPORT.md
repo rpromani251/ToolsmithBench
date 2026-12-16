@@ -46,7 +46,7 @@ column gives the full-suite count after that change, including the original
 | 1.3 Confidence | A scale description parsed as 0 and a step number as 1. All three checkpoints request a final integer line. Prose and malformed values yield null. A follow-up boundary test caught and fixed a duplicated kickoff. | 50 |
 | 1.4 Outcomes | Step exhaustion was labeled overconfident and varying confidence had no effect on probability metrics. Existing keys remain, step exhaustion has a distinct label, and aggregate scores include Brier score, log loss, forecast count and conditional reliability statistics. | 54 |
 | 1.5 Registration | A failing test incremented authorship and emitted a success event. Accepted registrations alone count as authored and prompt a confidence check. Rejections have a separate count and trace event. | 56 |
-| 1.6 Isolation | Synthetic secrets reached the shell and verifier. A host command could read an external fixture, tool tests inherited the real home, and a sibling sharing the workspace prefix accepted writes. The fix restricts environments, checks resolved path ancestry, stages the oracle, logs suspicious references and adds opt-in Docker execution. | 63 |
+| 1.6 Isolation | Synthetic secrets reached the shell and verifier. A host command could read an external fixture, tool tests inherited the real home, and a sibling sharing the workspace prefix accepted writes. The fix restricts environments, checks resolved path ancestry, stages the oracle, logs suspicious references and adds Docker execution. | 63 |
 | 1.7 Documentation and collection | The action schema lacked the advertised search action and pytest warned about the ignore option. Search remains a Python API. The README reflects the seven and five action schemas and collection exclusions moved to conftest.py. | 65 |
 | CLI smoke test | The scripted t05 run completed the real CLI, seed loading, subprocess tool test, verifier and trace pipeline. | 66 |
 
@@ -69,16 +69,32 @@ column gives the full-suite count after that change, including the original
   reporting convention. Log loss floors the probability of the observed
   outcome at 1e-15. The CLI keeps its existing per-run JSON format. The new
   summary metrics are available through the aggregate_scores function.
-- Copying the oracle alone leaves the original accessible to a host shell.
-  Directory mode remains for trusted local execution. Docker mode uses a
-  separate container for each command, registration test and verifier. Only
-  the verifier mounts the staged oracle. Docker was unavailable locally, so
-  tests checked process arguments and mounts with a simulated Docker client.
-  Image build and runtime isolation remain unverified. Submitted code launched
-  by a verifier can still share its access to the staged oracle.
+- Copying an oracle alone leaves the original accessible to a host shell.
+  Docker is now the default. Commands, registration tests and verification
+  use separate containers. Only the verifier mounts the staged oracle.
+  Submitted code launched by that verifier can still share its access.
+  The initial Linux CI job passed the Docker isolation and scripted t05 checks.
+  Docker is unavailable on the local development Mac.
 - Additional findings left outside these fixes include task instructions that
   mention the library in disabled mode, task-level settings disabling the
   library in both conditions for t01–t03, and the report formatter labeling
   all GPT variants GPT-4o. No task definitions or experiments were changed.
-- Ruff reported 19 existing package diagnostics, down from 26 on the base
-  revision. The new test and collection files passed lint.
+
+## Follow-up on Docker and spending approval
+
+The offline suite now passes 106 tests with a separate Docker-only check.
+Regression tests exercised missing Docker, an API key without approval,
+noninteractive input, invalid limits, key restrictions, shared request
+budgets, unknown charges, all three checkpoints, and legacy scripts.
+
+Docker startup is checked before model work. The CLI requires explicit
+flags and terminal confirmation for each live invocation. One budget spans
+all tasks in a command. The adapter uses a fixed OpenRouter endpoint and
+HTTPX in place of LiteLLM for auditable request counts. Other live providers
+are disabled. The default batch script only previews tasks.
+
+The key metadata and billing responses were simulated. No live account,
+billing, model or credential was tested. The provider must enforce the
+verified key's lifetime cap for in-flight charges. No key settings were
+changed. See the [README](README.md#live-evaluations-require-approval)
+for configuration and limitations.

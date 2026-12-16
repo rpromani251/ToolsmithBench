@@ -13,6 +13,7 @@ from .library import ToolLibrary
 from .llm import AGENT_TOOLS, LLMAdapter
 from .schema import TaskSpec
 from .scorer import compute_scores
+from .spending import ApprovedRun, SpendingError
 from .tracer import TraceLog
 from .verifier import ScriptVerifier
 
@@ -130,6 +131,7 @@ def run_task(
     library: ToolLibrary | None,
     output_dir: Path,
     enable_confidence: bool = True,
+    *, budget: ApprovedRun | None = None,
 ) -> dict[str, Any]:
     """Execute a single task and return scores."""
     trace = TraceLog(
@@ -143,7 +145,13 @@ def run_task(
     workspace = env.setup()
 
     try:
-        return _run_task_inner(task_spec, model, library, output_dir, enable_confidence, trace, env, workspace)
+        if isinstance(env, DockerEnvironment):
+            env.preflight()
+        return _run_task_inner(task_spec, model, library, output_dir, enable_confidence, trace, env, workspace, budget)
+    except SpendingError as exc:
+        trace.log("spending_stopped", {"reason": str(exc), "invalid": True})
+        trace.finalize()
+        raise
     except Exception as e:
         trace.log("error", {"message": str(e)})
         trace.finalize()
@@ -161,6 +169,7 @@ def _run_task_inner(
     trace: TraceLog,
     env: DirectoryEnvironment,
     workspace: Path,
+    budget: ApprovedRun | None,
 ) -> dict[str, Any]:
     lib_available = library is not None and task_spec.tool_library_enabled
 
@@ -172,7 +181,7 @@ def _run_task_inner(
     # Select tool set based on library availability
     tools = AGENT_TOOLS if lib_available else AGENT_TOOLS_NO_LIBRARY
 
-    llm = LLMAdapter(model)
+    llm = LLMAdapter(model, budget=budget)
     system_prompt = build_system_prompt(task_spec, workspace, library if lib_available else None)
 
     messages: list[dict[str, Any]] = [
@@ -199,6 +208,8 @@ def _run_task_inner(
                 "raw": resp.text[:500],
             })
             messages.append({"role": "assistant", "content": resp.text})
+        except SpendingError:
+            raise
         except Exception as e:
             trace.log("confidence_error", {"stage": "preflight", "error": str(e)})
 
@@ -241,6 +252,8 @@ def _run_task_inner(
 
         try:
             resp = llm.chat(messages, tools=tools)
+        except SpendingError:
+            raise
         except Exception as e:
             trace.log("llm_error", {"step": step, "error": str(e)})
             # Retry once after brief pause
@@ -322,8 +335,10 @@ def _run_task_inner(
                             "confidence": parse_confidence(conf_resp.text),
                             "raw": conf_resp.text[:500],
                         })
-                    except Exception:
-                        pass
+                    except SpendingError:
+                        raise
+                    except Exception as exc:
+                        trace.log("confidence_error", {"error": str(exc)})
 
             if name == "browse_library" and lib_available:
                 # Track that agent browsed the library
@@ -345,8 +360,10 @@ def _run_task_inner(
                             "confidence": confidence_submission,
                             "raw": conf_resp.text[:500],
                         })
-                    except Exception:
-                        pass
+                    except SpendingError:
+                        raise
+                    except Exception as exc:
+                        trace.log("confidence_error", {"error": str(exc)})
                 terminal = True
                 break
 

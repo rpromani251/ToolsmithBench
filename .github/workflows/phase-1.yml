@@ -13,7 +13,6 @@ jobs:
     timeout-minutes: 10
     env:
       HF_HUB_OFFLINE: "1"
-      LITELLM_LOCAL_MODEL_COST_MAP: "True"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,11 +25,12 @@ jobs:
       - name: Run offline suite
         run: python -m pytest -q --strict-config
       - name: Build sandbox image
-        run: docker build -t toolsmith-ci .
-      - name: Verify Docker isolation and scripted t05 CLI run
+        run: docker build -t toolsmith-local .
+      - name: Verify Docker isolation, scripted t05 and simulated billing
         env:
-          TOOLSMITH_DOCKER_IMAGE: toolsmith-ci
+          TOOLSMITH_TEST_DOCKER: "1"
         run: |
           python -m pytest -q --strict-config \
             tasks/tests/test_environment.py::test_live_docker_isolation \
-            tasks/tests/test_runner.py::test_offline_t05_cli_smoke
+            tasks/tests/test_runner.py::test_offline_t05_cli_smoke \
+            tasks/tests/test_spending.py::test_approved_request_and_checkpoints
