@@ -26,4 +26,3 @@ include = ["toolsmithbench*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tasks/tests"]
-collect_ignore_glob = ["results/*", "seed_library/*"]

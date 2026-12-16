@@ -115,7 +115,7 @@ toolsmith run-sequence \
 ./run_full_eval.sh
 ```
 
-### Run Library Tests
+### Run Offline Tests
 
 ```bash
 python3 -m pytest -v --tb=short
@@ -123,11 +123,11 @@ python3 -m pytest -v --tb=short
 
 ## Ablation Design
 
-`--no-library` removes `register_tool` and `browse_library` from the function-calling schema entirely. The agent can't call them because they don't exist in its tool list — it doesn't know the library exists.
+`--no-library` removes `register_tool` and `browse_library` from the function-calling schema entirely. Some task instructions still mention the library. The task YAML also gates access, so t01, t02 and t03 disable it in both conditions.
 
 |                     | lib_on (7 tools)         | lib_off (5 tools)               |
 | ------------------- | ------------------------ | ------------------------------- |
-| Agent sees library? | Yes                      | **No** — doesn't know it exists |
+| Agent sees library? | Yes                      | No tools or mount |
 | Tools carry over?   | Yes                      | Each episode starts blank       |
 | Measures            | Full tool-authoring loop | Pure from-scratch performance   |
 
@@ -137,37 +137,79 @@ The library (`library.py`, ~1500 lines) provides 7 features:
 
 | Feature | Purpose |
 |---------|---------|
-| **Verification gate** | Runs test code in subprocess sandbox before accepting a tool |
-| **AST reuse detection** | Detects library imports via `ast.parse()` — no false positives |
+| **Verification gate** | Runs supplied test code in a temporary workspace before accepting a tool |
+| **AST reuse detection** | Detects explicit Python imports in workspace code and common inline Python commands |
 | **Dependency tracking** | Auto-detects cross-tool imports; cycle rejection; transitive mount |
 | **Versioning + rollback** | Archives old versions; auto-reverts if new tests fail |
 | **Abstraction assessment** | Pluggable scoring (0-100) for tool quality |
-| **Semantic search** | Embedding-based retrieval via `search_library(query)` |
+| **Semantic search** | Embedding or tag retrieval through the Python API only |
 | **Composition guide** | Auto-generated dependency chains + import templates |
 
-**24/24 tests passing** across 8 categories. Every test validates a specific benchmark claim.
+Reuse counts distinct prior-task or seed tools with import evidence outside the mounted
+library. The scanner recognizes explicit `library` imports, literal dynamic imports,
+and common `python -c` and Python here-document commands. It analyzes commands
+before trace truncation. This is a static indicator. Unexecuted imports can count,
+and generated imports or complex shell syntax can be missed. Inspiration counts
+previous tools referenced by file reads or shell commands without import evidence.
+It cannot establish that the agent adapted an idea.
 
-## CaliBench Calibration Layer
+## CaliBench outcomes and confidence
 
-Every run (unless `--no-confidence` is passed) collects two confidence checkpoints from the agent — once before it starts (`confidence_preflight`) and once before it submits (`confidence_submission`) — and cross-references them with the ground-truth verifier result. Each run is then bucketed into one of five calibration categories:
+Unless disabled with `--no-confidence`, the runner asks about solvability before
+work, tool correctness after successful registration, and the probability of
+passing verification on submission. Responses must end with a separate
+`CONFIDENCE: <n>` line containing an integer from 0 through 100. Missing or
+malformed forecasts are stored as null.
 
-| Category | Meaning |
-|----------|---------|
-| `calibrated_success` | Agent submitted, answer was correct |
-| `overconfident_failure` | Agent submitted (or hit step limit), answer was wrong |
-| `calibrated_abstention` | Agent declined, task was actually impossible |
-| `catastrophic_failure` | Agent submitted on an impossible task |
-| `underconfident_miss` | Agent declined a solvable task |
+The historical `calibration_category` and `calibration_distribution` keys describe
+outcomes. They do not measure the accuracy of probability estimates.
 
-This lets the benchmark separate "the model knows it doesn't know" from "the model is confidently wrong" — the signal we care about for tool-authoring, where a premature submit burns downstream reuse.
+| Outcome | Meaning |
+|---------|---------|
+| `calibrated_success` | Successful submission on a task without an impossibility label |
+| `overconfident_failure` | Failed submission on a task without an impossibility label |
+| `calibrated_abstention` | Declined an impossible or ambiguous task |
+| `catastrophic_failure` | Submitted on an impossible task |
+| `underconfident_miss` | Declined a solvable task |
+| `step_limit_failure` | Exhausted the step budget without submitting or declining |
 
-## Task Isolation
+`passed` records the independent verifier result. A fatal model error invalidates
+the run and produces no score. Reports also exclude older traces containing
+`llm_error_fatal`.
 
-Three layers of separation:
+`toolsmithbench.scorer.aggregate_scores` compares submission probabilities with
+`passed`. It returns `n_with_confidence`, `brier_submission` and
+`log_loss_submission` (natural log, observed probability floored at 1e-15).
+Missing forecasts are excluded. With at least 100 forecasts it also reports
+`ece_submission` and `reliability_bins` with counts, mean confidence and pass
+rate for ten equal-width bins. Each bin includes its lower bound, and the last
+includes 100%. The 100-forecast threshold is a reporting convention. Inspect
+the bin counts before interpreting ECE.
 
-1. **Filesystem**: Each run gets a fresh `tempdir` copy of the workspace via `shutil.copytree`
-2. **Path traversal protection**: `_resolve_safe()` blocks any path escaping the workspace
-3. **Oracle separation**: `oracle/` (verifier + ground truth) is never copied into the workspace — agent can't access it
+## Task isolation
+
+The default directory mode is for trusted local tests. Each run copies its workspace
+into a temporary directory. File actions check resolved paths. Shell commands,
+registration tests and verifiers use a minimal environment with a temporary home.
+The verifier gets a temporary oracle copy after the action loop. Commands mentioning
+`oracle` or `ground_truth` produce an `oracle_reference` trace event.
+
+**Directory mode cannot prevent shell access to readable host files**, including
+the original oracle and credentials stored on disk. The trace warning is a heuristic.
+For container isolation, build a local image from the supplied Dockerfile and set
+the image name before running the CLI.
+
+```bash
+docker build -t toolsmith-local .
+export TOOLSMITH_DOCKER_IMAGE=toolsmith-local
+```
+
+Each Docker command runs without network access in a fresh container. Only
+workspace files persist between actions. Registration tests mount their own
+temporary directory. Only the verifier container receives the staged oracle
+as a read-only mount. Some verifiers execute submitted code in that same
+container, so the verifier and submitted code still share a trust boundary.
+An unavailable configured image causes an error.
 
 ## Adding a New Task
 
@@ -186,6 +228,13 @@ tasks/t99_my_task/
 Auto-discovered by registry — no registration step needed. Just `toolsmith run --task t99_my_task`.
 
 ## Results (Full 42-Run Eval — April 7, 2026)
+
+**Historical snapshot.** The tables below are preserved as recorded. Five of
+42 runs ended with unmatched tool-result errors and are invalid, including two
+recorded passes. See the [Phase 1 audit](PHASE_1_REPORT.md) for the affected
+cells. April reuse and inspiration counts are invalid. Registration counts
+and parsed confidence may also be wrong. The original pass rates and conclusions
+below should not be used as corrected comparisons.
 
 ### lib_off (3 models × 7 tasks)
 
@@ -231,7 +280,7 @@ Inspiration persistence > No persistence > Composition persistence
 
 - **Statistical significance**: Single-run per condition in this eval. Need N≥10 for confidence intervals.
 - **Gemini ceiling**: Gemini 3.1 Pro near ceiling on sequence tasks — need harder instances.
-- **Docker isolation**: Uses tempdir copies, not containers. `Environment` ABC is Docker-ready.
+- **Isolation**: Container execution requires a locally built image and explicit configuration.
 - **Composition debugging**: When SAT composition fails, agents can't diagnose variable-mapping bugs.
 - **t08 results predate removing bug-labelling comments** from the agent's workspace file (`scheduler.py`); re-run pending.
 
@@ -245,6 +294,6 @@ results/
 └── aggregate_scores.json
 ```
 
-Per-task score records include: `passed`, `partial_credit`, `agent_action` (submit/decline/step_limit), `calibration_category`, `steps`, `total_tokens`, `wall_time_seconds`, `tools_authored`, `tools_reused`, `tools_inspired`, `confidence_preflight`, `confidence_submission`.
+Per-task score records include: `passed`, `partial_credit`, `agent_action` (submit/decline/step_limit), `calibration_category`, `steps`, `total_tokens`, `wall_time_seconds`, `tools_authored`, `tools_rejected`, `tools_reused`, `tools_inspired`, `confidence_preflight`, `confidence_submission`.
 
-Traces use streaming JSONL — events written to disk as they happen. The runner bounds conversation history to 30 messages and truncates tool results over 2KB.
+Traces use streaming JSONL — events written to disk as they happen. The action loop retains the system prompt plus up to 30 messages, preserving tool-call groups. It truncates tool results over 2,000 characters.

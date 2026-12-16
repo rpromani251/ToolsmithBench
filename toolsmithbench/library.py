@@ -6,8 +6,8 @@ import ast
 import difflib
 import hashlib
 import json
-import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from .environment import docker_image, run_process
 
 
 def _utcnow() -> str:
@@ -505,16 +507,6 @@ class ToolLibrary:
         elif version_test_path.exists():
             version_test_path.unlink()
 
-    def _minimal_env(self, sandbox: Path) -> dict[str, str]:
-        env = {
-            "PYTHONPATH": str(sandbox),
-            "PYTHONNOUSERSITE": "1",
-        }
-        for key in ("PATH", "HOME", "SYSTEMROOT", "TMPDIR", "TMP", "TEMP"):
-            if key in os.environ:
-                env[key] = os.environ[key]
-        return env
-
     def _verify_tool(
         self,
         name: str,
@@ -543,21 +535,12 @@ class ToolLibrary:
                 (library_root / dep / "__init__.py").touch(exist_ok=True)
 
             test_path = sandbox / "test_tool.py"
-            test_preamble = (
-                "import sys\n"
-                f"sys.path.insert(0, {str(sandbox)!r})\n"
-                "\n"
-            )
-            test_path.write_text(test_preamble + test_code)
-
+            test_path.write_text(test_code)
+            image = docker_image()
             try:
-                result = subprocess.run(
-                    [sys.executable, str(test_path)],
-                    capture_output=True,
-                    text=True,
-                    timeout=self._verification_timeout,
-                    cwd=sandbox,
-                    env=self._minimal_env(sandbox),
+                result = run_process(
+                    ["python3" if image else sys.executable, test_path.name],
+                    sandbox, self._verification_timeout, image=image,
                 )
                 duration_ms = int((time.time() - start) * 1000)
                 return VerificationResult(
@@ -1291,71 +1274,86 @@ class ToolLibrary:
         }
 
     @staticmethod
-    def detect_library_imports(filepath: Path, library_tool_names: set[str]) -> set[str]:
+    def _python_imports(source: str) -> set[str]:
+        """Collect explicit library imports, including literal dynamic imports."""
         try:
-            content = filepath.read_text(errors="ignore")
-        except Exception:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError, RecursionError):
             return set()
-
-        def from_path(import_path: str) -> set[str]:
-            segments = [segment for segment in import_path.split(".") if segment]
-            if segments and segments[0] == "library":
-                segments = segments[1:]
-            if segments and segments[0] in library_tool_names:
-                return {segments[0]}
-            return set()
-
-        if filepath.suffix == ".py":
-            try:
-                tree = ast.parse(content, filename=str(filepath))
-            except SyntaxError:
-                tree = None
-            if tree is not None:
-                used: set[str] = set()
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Import):
-                        for alias in node.names:
-                            used.update(from_path(alias.name))
-                    elif isinstance(node, ast.ImportFrom):
-                        module = node.module or ""
-                        used.update(from_path(module))
-                        if module == "library":
-                            for alias in node.names:
-                                if alias.name in library_tool_names:
-                                    used.add(alias.name)
-                    elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                        for tool_name in library_tool_names:
-                            if (
-                                f"library/{tool_name}" in node.value
-                                or f"library.{tool_name}" in node.value
-                            ):
-                                used.add(tool_name)
-                return used
 
         used = set()
-        for tool_name in library_tool_names:
-            if (
-                f"library/{tool_name}" in content
-                or f"library.{tool_name}" in content
-                or f"from library import {tool_name}" in content
-            ):
-                used.add(tool_name)
+
+        def include(module: str) -> None:
+            parts = module.split(".")
+            if len(parts) >= 2 and parts[0] == "library":
+                used.add(parts[1])
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    include(alias.name)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                if node.module == "library":
+                    used.update(alias.name for alias in node.names)
+                else:
+                    include(node.module or "")
+            elif isinstance(node, ast.Call) and node.args:
+                func = node.func
+                dynamic = (
+                    isinstance(func, ast.Name) and func.id in {"__import__", "import_module"}
+                    or isinstance(func, ast.Attribute) and func.attr == "import_module"
+                    and isinstance(func.value, ast.Name) and func.value.id == "importlib"
+                )
+                arg = node.args[0]
+                if dynamic and isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    include(arg.value)
         return used
 
-    def scan_workspace_reuse(self, workspace: Path, task_id: str) -> dict[str, Any]:
-        manifest = self._read_manifest()
-        reuse_candidates = {
-            entry["name"]
-            for entry in manifest.get("tools", [])
-            if entry.get("created_by_task") != task_id
+    @staticmethod
+    def command_imports(command: str) -> set[str]:
+        """Recognize common Python -c commands and literal Python here-docs."""
+        used = set()
+        python = r"(?:[\w./-]*/)?python(?:3(?:\.\d+)?)?"
+        heredoc = rf"""(?m)^\s*{python}\s+(?:-\s*)?<<\s*['"]?(\w+)['"]?\s*\n([\s\S]*?)^\1\s*$"""
+        for match in re.finditer(heredoc, command):
+            used.update(ToolLibrary._python_imports(match[2]))
+
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            return used
+        for i, token in enumerate(tokens[:-2]):
+            if i and tokens[i-1] not in {";", "&&", "||", "|", "env"}:
+                continue
+            if re.fullmatch(python, token) and tokens[i+1] == "-c":
+                used.update(ToolLibrary._python_imports(tokens[i+2]))
+        return used
+
+    @staticmethod
+    def detect_library_imports(filepath: Path, library_tool_names: set[str]) -> set[str]:
+        if filepath.suffix not in {".py", ".sh"} or filepath.is_symlink():
+            return set()
+        try:
+            content = filepath.read_text(errors="ignore")
+        except OSError:
+            return set()
+        parse = ToolLibrary._python_imports if filepath.suffix == ".py" else ToolLibrary.command_imports
+        return parse(content) & library_tool_names
+
+    def scan_workspace_reuse(
+        self, workspace: Path, task_id: str, *, inline_imports: set[str] | None = None,
+    ) -> dict[str, Any]:
+        candidates = {
+            entry["name"] for entry in self._read_manifest()["tools"]
+            if entry["created_by_task"] != task_id
         }
-        used: set[str] = set()
+        used = candidates.intersection(inline_imports or ())
         for path in workspace.rglob("*"):
-            if not path.is_file():
+            if path.relative_to(workspace).parts[0] == "library" or not path.is_file():
                 continue
-            if "library" in path.parts:
-                continue
-            used.update(self.detect_library_imports(path, reuse_candidates))
+            used.update(self.detect_library_imports(path, candidates))
 
         for tool_name in sorted(used):
             self.record_reuse(tool_name, task_id)

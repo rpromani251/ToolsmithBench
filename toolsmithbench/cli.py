@@ -84,7 +84,7 @@ def run_all(model: str, no_library: bool, output_dir: str | None, tasks: str | N
             all_scores.append({
                 "task_id": task_spec.task_id,
                 "model": model,
-                "passed": False,
+                "invalid": True,
                 "error": str(e),
             })
 
@@ -238,6 +238,6 @@ def _print_scores(scores: dict) -> None:
     passed = scores.get("passed", False)
     status = "[green]PASS[/green]" if passed else "[red]FAIL[/red]"
     console.print(f"  Result: {status}")
-    console.print(f"  Calibration: {scores.get('calibration_category', '?')}")
+    console.print(f"  Outcome: {scores.get('calibration_category', '?')}")
     console.print(f"  Steps: {scores.get('steps', '?')} | Tokens: {scores.get('total_tokens', '?')}")
     console.print(f"  Tools authored: {scores.get('tools_authored', 0)} | reused: {scores.get('tools_reused', 0)} | inspired: {scores.get('tools_inspired', 0)}")

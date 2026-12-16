@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
+import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
+from .environment import docker_image, run_process
 from .schema import TaskSpec
 
 
@@ -37,15 +40,18 @@ class ScriptVerifier(Verifier):
             return {"passed": False, "partial_credit": 0.0, "checks": [],
                     "error": f"Verifier not found: {verifier_path}"}
 
-        cmd = ["python3", str(verifier_path), "--workspace", str(workspace)]
-        if task_spec.verifier.ground_truth:
-            gt_path = task_spec.oracle_dir / task_spec.verifier.ground_truth
-            cmd.extend(["--ground-truth", str(gt_path)])
-
+        image = docker_image()
         try:
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=120,
-            )
+            # Stage a private oracle only after the action loop has ended.
+            with tempfile.TemporaryDirectory(prefix="toolsmith_verify_") as tmp:
+                staged = Path(tmp) / "oracle"
+                shutil.copytree(task_spec.oracle_dir, staged)
+                oracle = Path("/oracle") if image else staged
+                root = Path("/workspace") if image else workspace.resolve()
+                cmd = ["python3", str(oracle / task_spec.verifier.path), "--workspace", str(root)]
+                if task_spec.verifier.ground_truth:
+                    cmd.extend(["--ground-truth", str(oracle / task_spec.verifier.ground_truth)])
+                result = run_process(cmd, workspace, 120, image=image, oracle=staged)
             if result.returncode != 0:
                 return {
                     "passed": False,
