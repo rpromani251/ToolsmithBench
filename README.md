@@ -154,22 +154,27 @@ rejected. Invalid score rows are excluded. Traces without a completed score
 contribute no observation. Historical rows without an instance ID remain
 outside the paired analysis.
 
-### Provider scope
+### Drex-only tooling pilot
 
-Offline workflows require no model client or credentials. The live agent
-requires a model that can write code and call functions. Drex scores
-predefined choices. A separate decision experiment could use
-[LiteLLM's Nace provider](https://docs.litellm.ai/docs/providers/nace)
-with `NACE_API_KEY` and the [current Nace model ID](https://console.nace.ai/docs/drex/reference/models)
-`drex-max-v2`. This checkout has no live Drex integration. The agent CLI
-rejects `nace/` model names before any OpenRouter request.
+The [pilot design and scoring guide](DREX_PILOT.md) explains how to compare
+writing, reusing and inlining a connectivity checker. Try it offline with
+a fresh output path.
 
-### Live evaluations require approval
+```bash
+python3 -m toolsmithbench.cli drex-pilot --library grid8 --output results/pilot/example.json
+```
+
+This command uses a scripted policy by default and needs no keys. Its
+output describes connectivity checks on prepared implementations. The
+optional decision client uses LiteLLM directly with Nace and has a separate
+interactive approval. The live coding agent still rejects `nace/` model IDs.
+
+### Live coding agent evaluations require approval
 
 Live calls are disabled by default. A saved key, environment variable or
 piped input cannot approve a command. The model adapter runs on the host.
 It sends requests directly to OpenRouter over HTTPS with HTTPX to avoid
-implicit SDK retries and alternative provider endpoints. Live evaluations
+implicit SDK retries and alternative provider endpoints. Live coding agent evaluations
 accept only `openrouter/vendor/model` identifiers.
 
 1. Build the Docker image above. Keep `TOOLSMITH_UNSAFE_LOCAL` unset.

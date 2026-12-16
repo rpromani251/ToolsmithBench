@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import wraps
 from pathlib import Path
 
@@ -74,6 +74,51 @@ def spending_options(command):
 @click.group()
 def cli():
     """ToolsmithBench: Evaluate LLM agents as tool authors."""
+
+
+@cli.command("drex-pilot")
+@click.option("--seed", type=click.IntRange(min=0), default=2026, show_default=True)
+@click.option("--profile", type=click.Choice(PROFILES), default="standard", show_default=True)
+@click.option("--horizon", type=click.IntRange(1, 3), default=3, show_default=True)
+@click.option("--library", type=click.Choice(["empty", "grid8", "generic"]), default="grid8", show_default=True)
+@click.option("--output", type=click.Path(path_type=Path, dir_okay=False), required=True)
+@click.option("--allow-nace", is_flag=True, help="Request interactive approval for direct Nace decisions.")
+@click.option("--max-requests", type=click.IntRange(1, 3), help="Must equal the horizon.")
+@click.option("--max-cost", help="USD limit checked against estimated maximum at published rates.")
+def drex_pilot(seed, profile, horizon, library, output, allow_nace, max_requests, max_cost):
+    """Compare tool strategies on connectivity checks. Scripted and offline by default."""
+    from . import pilot
+    from .drex import DecisionError, NaceSession
+
+    if allow_nace:
+        if max_requests != horizon or max_cost is None:
+            raise click.UsageError("Supply --max-requests equal to --horizon and --max-cost USD.")
+        try:
+            limit = Decimal(max_cost)
+        except InvalidOperation as exc:
+            raise click.UsageError("Invalid --max-cost.") from exc
+    elif max_requests is not None or max_cost is not None:
+        raise click.UsageError("Nace limits require --allow-nace.")
+    if output.exists():
+        raise click.UsageError("Choose a new output file.")
+    try:
+        cases = pilot.prepare(seed, profile, horizon)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        session = NaceSession(max_requests, limit) if allow_nace else None
+        with output.open("x") as f:
+            report = pilot.run(cases, library, session)
+            json.dump(report, f, indent=2, allow_nan=False)
+            f.write("\n")
+    except (OSError, ValueError, DecisionError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if report.get("invalid"):
+        raise click.ClickException(
+            f"Nace decision failed on attempt {report['attempts']}. Saved incomplete report to {output}. "
+            "Check Nace usage before retrying."
+        )
+    click.echo(f"{report['source']} | {report['selected']['passed']}/{horizon} connectivity tasks "
+               f"| {report['selected']['source_bytes']} source bytes | estimated ${report['estimated_usd']}")
+    click.echo(f"Saved {output}")
 
 
 @cli.command("generate-instances")
