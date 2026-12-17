@@ -85,6 +85,16 @@ def _markdown(report):
     ]
     if report["drex"] == "simulated":
         lines.extend(["Simulated decisions. Use these results to check the harness only.", ""])
+    if report.get("coding_budget"):
+        lines.extend([f"Limit per task of {report['coding_budget']} coding output tokens.", ""])
+    if report.get("timing_warnings"):
+        affected = ", ".join(f"{w['arm']}/{w['task_id']}" for w in report["timing_warnings"])
+        lines.extend(
+            [
+                f"**Do not compare timings.** Trace duration exceeded the enclosing timer for {affected}.",
+                "",
+            ]
+        )
     lines.extend(
         [
             "| Strategy selected by | Passed | Followed | Authored | Reused | Coding calls | Decision calls | Tokens | Wall s | Est. API USD |",
@@ -177,6 +187,7 @@ def compare(output: Path, seed: int, profile: str, generator: LocalGenerator | N
         "drex": "simulated" if simulated else MODEL,
         "instance_id": name,
         "order": order,
+        "timing_warnings": [],
         "episodes": {},
         "totals": {},
     }
@@ -196,6 +207,10 @@ def compare(output: Path, seed: int, profile: str, generator: LocalGenerator | N
                 started = time.monotonic()
                 row = run_task(task, model, library, dest, enable_confidence=False, strategy=strategy)
                 row["elapsed_seconds"] = round(time.monotonic() - started, 6)
+                # The trace uses the system clock and spans less than the enclosing
+                # monotonic interval, unless one clock jumps or pauses during sleep.
+                if row["trace_summary"]["wall_time_seconds"] > row["elapsed_seconds"] + 1:
+                    report["timing_warnings"].append({"arm": arm, "task_id": task.task_id})
                 if generator:
                     row["local_calls"] = list(generator.calls)
                 rows.append(row)

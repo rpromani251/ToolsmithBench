@@ -141,10 +141,14 @@ Stop the server with Ctrl-C after the run to release model memory.
 scores, choices, state hashes, available options, probabilities when
 provided, estimated API costs, token counts, decision latency and total
 sequence time. The existing score's `wall_time_seconds` covers the coding
-loop. Use `elapsed_seconds` for a complete episode and `totals.wall_seconds`
+loop. The comparison uses a monotonic clock for `elapsed_seconds` for
+a complete episode and `totals.wall_seconds`
 for the whole sequence including selection, workspace setup, verification
 and teardown. Shared instance generation and SDK initialization are outside
-the timing window. Combined token totals are unavailable when responses
+the timing window. If the system clock inside a trace advances by over a
+second more than the enclosing episode timer, `timing_warnings` flags the
+episode. Keep the verifier outcomes and exclude the run from speed
+comparisons. Combined token totals are unavailable when responses
 are simulated. With a local model, `local_calls` stores usage counters and
 timings for each request. The `local_*` totals include any choices made by
 the coding model. They exclude simulated or external selector calls.

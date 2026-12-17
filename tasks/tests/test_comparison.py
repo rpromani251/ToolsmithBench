@@ -97,6 +97,27 @@ def test_no_implicit_live_comparison(tmp_path, args):
     assert result.exit_code != 0 and not out.exists()
 
 
+def test_report_flags_clock_gap_without_discarding_task_outcomes(tmp_path, monkeypatch):
+    from toolsmithbench import comparison
+
+    run_task = comparison.run_task
+
+    def interrupted(*args, **kwargs):
+        row = run_task(*args, **kwargs)
+        if row["decision"]["arm"] == "heuristic" and row["task_id"] == TASKS[1]:
+            row["trace_summary"]["wall_time_seconds"] += 471
+        return row
+
+    monkeypatch.setattr(comparison, "run_task", interrupted)
+    out = tmp_path / "timing"
+    result = CliRunner().invoke(cli, ["compare-strategies", "--output-dir", str(out)])
+    assert result.exit_code == 0, result.exception
+    report = json.loads((out / "comparison.json").read_text())
+    assert not report["invalid"] and report["totals"]["heuristic"]["passed"] == 3
+    assert report["timing_warnings"] == [{"arm": "heuristic", "task_id": TASKS[1]}]
+    assert "Do not compare timings" in (out / "comparison.md").read_text()
+
+
 def test_model_execution_requires_docker(monkeypatch, tmp_path):
     monkeypatch.setenv("TOOLSMITH_UNSAFE_LOCAL", "1")
     monkeypatch.delenv("TOOLSMITH_DOCKER_IMAGE", raising=False)
@@ -142,6 +163,7 @@ def test_budget_resets_per_episode_and_never_executes_truncated_submit(tmp_path,
     assert result.exit_code == 0, result.exception
     report = json.loads((out / "comparison.json").read_text())
     assert report["coding_budget"] == 50 and not report["invalid"]
+    assert "50 coding output tokens" in (out / "comparison.md").read_text()
     for arm in ARMS:
         assert len(report["episodes"][arm]) == 3
         for row in report["episodes"][arm]:
