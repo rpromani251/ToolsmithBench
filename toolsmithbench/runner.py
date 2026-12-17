@@ -192,6 +192,11 @@ def _run_task_inner(
         trace.log("strategy_decision", decision)
         choice = decision["choice"]
         system_prompt += f"\nAssigned strategy: {choice}\n{decision['options'][choice]}"
+        if getattr(llm, "coding_budget", None):
+            system_prompt += (
+                f"\nYou have {llm.coding_budget} output tokens for this task, at most 2048 per turn. "
+                "Use short, complete tool calls. Reserve enough tokens to test and submit."
+            )
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
@@ -246,7 +251,12 @@ def _run_task_inner(
     confidence_submission = None
     start_time = time.time()
 
+    coding_budget_exhausted = False
     for step in range(task_spec.step_limit):
+        if strategy is not None and getattr(llm, "remaining", None) == 0:
+            coding_budget_exhausted = True
+            trace.log("coding_budget_exhausted", {"step": step})
+            break
         steps = step + 1
 
         # Trim history to bounded window before each LLM call
@@ -269,6 +279,15 @@ def _run_task_inner(
                 raise
 
         trace.log_tokens(resp.prompt_tokens, resp.completion_tokens, resp.reasoning_tokens, resp.latency_seconds)
+
+        if resp.generation_error:
+            trace.log("generation_error", {"step": step, "reason": resp.generation_error})
+            messages.append({
+                "role": "user",
+                "content": "The previous response was truncated or malformed. Nothing was executed. "
+                           "Use one shorter, complete tool call.",
+            })
+            continue
 
         if not resp.tool_calls:
             if resp.text:
@@ -420,6 +439,7 @@ def _run_task_inner(
     scores["condition"] = "lib_on" if lib_available else "lib_off"
     if decision is not None:
         scores["decision"] = decision
+        scores["coding_budget_exhausted"] = coding_budget_exhausted
         scores["verified_new_tools"] = sorted(verified_new)
         scores["strategy_followed"] = {
             "inline": not (tools_authored or tools_rejected or tools_reused),

@@ -259,3 +259,12 @@ PYTHON"""
     assert scores["tools_rejected"] == scores["tools_inspired"] == 0
     assert scores["confidence_preflight"] == 70
     assert scores["confidence_submission"] == 90
+
+
+def test_incomplete_tool_turn_is_counted_and_feedback_precedes_next_action(simulate):
+    bad = LLMResponse([], "", 20, 400, generation_error="length")
+    scores, events, seen = simulate(bad, reply(SUBMIT))
+    assert scores["steps"] == 2 and scores["total_tokens"] == 422
+    assert [e["data"]["tool"] for e in events if e["event_type"] == "action"] == ["submit"]
+    assert any(e["event_type"] == "generation_error" for e in events)
+    assert seen[1][-1]["role"] == "user" and "shorter" in seen[1][-1]["content"]

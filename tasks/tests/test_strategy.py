@@ -121,3 +121,109 @@ def test_invalid_selection_does_not_silently_substitute_an_action():
         Strategy("generator", Agent()).choose({"task": "t05", "tools": [], "remaining": 3})
     with pytest.raises(DecisionError):
         Strategy("drex", Agent()).choose({"task": "t05", "tools": [], "remaining": 3})
+
+
+def test_local_metrics_preserve_unknown_timing_and_reported_reasoning(monkeypatch):
+    def respond(transport, request):
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "choices": [{"message": {"content": "inline"}}],
+                "usage": {
+                    "prompt_tokens": 80,
+                    "completion_tokens": 10,
+                    "completion_tokens_details": {"reasoning_tokens": 8},
+                },
+            },
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
+    generator = LocalGenerator("test", 8080)
+    generator.chat([])
+    assert generator.calls[0]["reasoning_tokens"] == 8
+    assert generator.calls[0]["prefill_ms"] is None
+    assert generator.calls[0]["decode_ms"] is None
+
+
+@pytest.mark.parametrize("text", ['"write_new"', '  "inline"\n'])
+def test_qwen_returns_an_option_as_a_json_string(text):
+    class Agent:
+        def chat(self, messages):
+            return LLMResponse([], text, 12, 5)
+
+    decision = Strategy("generator", Agent()).choose({"tools": [], "remaining": 3})
+    assert decision["choice"] == json.loads(text)
+
+
+@pytest.mark.parametrize(
+    "text", ['"reuse"', '"inline" or "write_new"', '{"choice":"inline"}', '["inline"]']
+)
+def test_quoted_strategy_still_requires_one_available_key(text):
+    class Agent:
+        def chat(self, messages):
+            return LLMResponse([], text, 12, 5)
+
+    with pytest.raises(DecisionError):
+        Strategy("generator", Agent()).choose({"tools": [], "remaining": 3})
+
+
+@pytest.mark.parametrize(
+    "reason,arguments", [("length", '{"path":'), ("length", "{}"), ("tool_calls", '{"cmd":')]
+)
+def test_local_malformed_generation_counts_usage_but_executes_no_calls(monkeypatch, reason, arguments):
+    def respond(transport, request):
+        calls = [
+            {"id": str(i), "function": {"name": "write_file", "arguments": args}}
+            for i, args in enumerate(['{"path":"first","content":"do not write"}', arguments])
+        ]
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "choices": [
+                    {"finish_reason": reason, "message": {"content": None, "tool_calls": calls}}
+                ],
+                "usage": {"prompt_tokens": 7000, "completion_tokens": 4096},
+                "timings": {"predicted_ms": 203246.42},
+            },
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
+    generator = LocalGenerator("test", 8080)
+    result = generator.chat([], tools=[{"type": "function"}])
+    assert not result.tool_calls and result.generation_error
+    assert result.completion_tokens == 4096
+    assert generator.calls[0]["decode_ms"] == 203246.42
+
+
+def test_local_coding_limits_exclude_selection_and_include_failed_calls(monkeypatch):
+    limits = []
+
+    def respond(transport, request):
+        data = json.loads(request.content)
+        limits.append(data["max_tokens"])
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "length" if "tools" in data else "stop",
+                        "message": {"content": "inline"},
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": data["max_tokens"]},
+            },
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
+    model = LocalGenerator("test", 8080, coding_budget=3072)
+    model.chat([])
+    for _ in range(2):
+        model.chat([], tools=[{"type": "function"}])
+    assert limits == [32, 2048, 1024]
+    assert model.remaining == 0
+    with pytest.raises(DecisionError):
+        model.chat([], tools=[{"type": "function"}])
+    assert len(limits) == 3
