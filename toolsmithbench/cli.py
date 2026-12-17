@@ -12,6 +12,8 @@ from pathlib import Path
 import click
 from rich.console import Console
 
+from .calibration import calibration_collect
+from .calibration_replay import calibration_replay
 from .comparison import compare_strategies
 from .environment import SandboxError
 from .instances import PROFILES, TASKS, generate_batch, verify_batch, verify_sequence
@@ -78,6 +80,8 @@ def cli():
 
 
 cli.add_command(compare_strategies)
+cli.add_command(calibration_collect)
+cli.add_command(calibration_replay)
 
 
 @cli.command("drex-pilot")

@@ -66,6 +66,18 @@ class LocalGenerator:
             limit = min(2048, self.remaining)
             if not limit:
                 raise DecisionError("Coding budget exhausted.")
+        return self._request(messages, tools, limit, "coding" if tools else "selection")
+
+    def generate(self, messages, limit):
+        """Bounded plain-text coding, without the tool-call JSON wrapper."""
+        if self.remaining is None or not self.remaining or limit < 1:
+            raise DecisionError("A positive remaining coding budget is required.")
+        return self._request(messages, None, min(limit, self.remaining), "coding")
+
+    def forecast(self, messages):
+        return self._request(messages, None, 32, "forecast")
+
+    def _request(self, messages, tools, limit, phase):
         payload = {
             "model": self.model,
             "messages": messages,
@@ -86,7 +98,9 @@ class LocalGenerator:
             response.raise_for_status()
             data = response.json()
             choice = data["choices"][0]
-            error = "length" if tools and choice.get("finish_reason") == "length" else None
+            error = (
+                "length" if phase != "selection" and choice.get("finish_reason") == "length" else None
+            )
             if not error:
                 try:
                     result = parse_chat_response(data, start)
@@ -102,6 +116,7 @@ class LocalGenerator:
                 any(
                     type(n) is not int or n < 0 for n in (result.prompt_tokens, result.completion_tokens)
                 )
+                or (phase != "selection" and result.completion_tokens > limit)
                 or not isinstance(result.text, str)
                 or any(not isinstance(call["arguments"], dict) for call in result.tool_calls)
             ):
@@ -114,7 +129,7 @@ class LocalGenerator:
             reasoning = details.get("reasoning_tokens", usage.get("reasoning_tokens"))
             self.calls.append(
                 {
-                    "phase": "coding" if tools else "selection",
+                    "phase": phase,
                     "generation_error": error,
                     "prompt_tokens": result.prompt_tokens,
                     "completion_tokens": result.completion_tokens,

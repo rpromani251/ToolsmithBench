@@ -91,6 +91,7 @@ TOOLSMITH_TEST_DOCKER=1 python3 -m pytest -q \
   tasks/tests/test_environment.py::test_live_docker_isolation \
   tasks/tests/test_runner.py::test_offline_t05_cli_smoke \
   tasks/tests/test_comparison.py::test_offline_comparison \
+  tasks/tests/test_calibration.py::test_blind_collection \
   tasks/tests/test_harness.py::test_scripted_tool_sequence \
   tasks/tests/test_spending.py::test_approved_request_and_checkpoints
 ```
@@ -185,6 +186,13 @@ python3 -m toolsmithbench.cli compare-strategies --seed 2026 --output-dir result
 The local coding adapter accepts tool calls from a loopback chat server.
 Drex remains simulated unless separately approved. This command uses no
 OpenRouter adapter.
+
+### Submission calibration
+
+The [calibration experiment](CALIBRATION.md) freezes local Qwen answers,
+records pass forecasts before verification and compares probabilities with
+actual outcomes. The 24-case pilot uses an 8,192-token coding allowance per
+problem. Offline replay rechecks labels without contacting a model provider.
 
 ### OpenRouter coding agent evaluations require approval
 
