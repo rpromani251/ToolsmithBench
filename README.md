@@ -92,6 +92,7 @@ TOOLSMITH_TEST_DOCKER=1 python3 -m pytest -q \
   tasks/tests/test_runner.py::test_offline_t05_cli_smoke \
   tasks/tests/test_comparison.py::test_offline_comparison \
   tasks/tests/test_calibration.py::test_blind_collection \
+  tasks/tests/test_repair_study.py::test_review_pipeline_with_fixed_decisions_and_private_grades \
   tasks/tests/test_harness.py::test_scripted_tool_sequence \
   tasks/tests/test_spending.py::test_approved_request_and_checkpoints
 ```
@@ -193,6 +194,12 @@ The [calibration experiment](CALIBRATION.md) freezes local Qwen answers,
 records pass forecasts before verification and compares probabilities with
 actual outcomes. The 24-case pilot uses an 8,192-token coding allowance per
 problem. Offline replay rechecks labels without contacting a model provider.
+
+### Paired correction study
+
+The [correction study](REPAIR_STUDY.md) tests whether Qwen benefits from
+Drex's advice on 240 new problems, compares two pass-prediction prompts,
+and tests direct edits separately on the 24 original submissions.
 
 ### OpenRouter coding agent evaluations require approval
 
