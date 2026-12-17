@@ -76,6 +76,20 @@ def frozen(dataset):
     return records
 
 
+def task_baseline(rows):
+    """How well can a forecaster do without even looking at the candidate?"""
+    pairs = []
+    for row in rows:
+        train = [
+            other["passed"]
+            for other in rows
+            if other["task"] == row["task"] and other["seed"] != row["seed"]
+        ]
+        if train:
+            pairs.append((sum(train) / len(train), row["passed"]))
+    return metrics(pairs)
+
+
 def replay(records, path, live, requests, limit):
     signature = digest(
         [QUESTION, OPTIONS, [[r["sha256"], r["passed"], r["probability"]] for _, r in records]]
@@ -125,6 +139,17 @@ def replay(records, path, live, requests, limit):
             for entry, (_, row) in zip(predictions, records, strict=True)
         ]
         report["metrics"] = metrics([(p, y) for p, y, _ in pairs])
+        report["held_out_task_rate"] = task_baseline([row for _, row in records])
+        report["by_task"] = {
+            task: metrics(
+                [
+                    (p, y)
+                    for (p, y, _), (_, row) in zip(pairs, records, strict=True)
+                    if row["task"] == task
+                ]
+            )
+            for task in TASKS
+        }
         report["matched_local"] = metrics([(q, y) for _, y, q in pairs if q is not None])
         report["matched_selector"] = metrics([(p, y) for p, y, q in pairs if q is not None])
     dump(path, report)

@@ -88,6 +88,10 @@ instructions, problem and candidate, with the fixed pass/fail question.
   tasks from the evaluated seed are excluded. The baseline is unavailable
   with a single seed. For comparisons use the matched scores, which omit
   cases lacking a usable local forecast.
+- Replay also reports `held_out_task_rate`, which uses only cases from
+  other seeds of the same task type. It ignores the candidate entirely.
+  Check the number of eligible examples and the per-task scores before
+  attributing an improvement to understanding the proposed solution.
 - Four seed groups cannot establish general calibration. A forecaster
   might learn only which task is hard. Look for both outcomes within
   each task, expand the number of independent seeds and keep a final

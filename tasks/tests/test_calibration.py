@@ -299,3 +299,17 @@ def test_repair_with_no_candidate_keeps_direct_answer_without_feedback(tmp_path,
     assert mode == "direct" and candidate == {"selected_cells": [0, 1]}
     assert [limit for _, limit in calls] == [4096, 3072, 1024]
     assert "runtime failure" in calls[1][0] and "runtime failure" not in calls[2][0]
+
+
+def test_task_only_baseline_uses_other_seeds_in_same_family():
+    from toolsmithbench.calibration_replay import task_baseline
+
+    rows = [
+        {"seed": 1, "task": TASKS[0], "passed": True},
+        {"seed": 1, "task": TASKS[0], "passed": True},
+        {"seed": 2, "task": TASKS[0], "passed": False},
+        {"seed": 2, "task": TASKS[1], "passed": True},
+        {"seed": 2, "task": TASKS[1], "passed": True},
+    ]
+    assert task_baseline(rows)["n"] == 3
+    assert task_baseline(rows)["brier"] == 1
