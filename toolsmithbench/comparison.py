@@ -19,12 +19,32 @@ from .simulation import ScriptedGenerator, SimulatedDrex
 from .strategy import ARMS, LocalGenerator, Strategy
 
 
+def _local_totals(rows):
+    calls = [call for row in rows for call in row.get("local_calls", [])]
+    totals = {}
+    for metric in (
+        "prompt_tokens",
+        "completion_tokens",
+        "reasoning_tokens",
+        "prefill_ms",
+        "decode_ms",
+        "request_ms",
+    ):
+        values = [call[metric] for call in calls]
+        totals[f"local_{metric}"] = round(sum(values), 3) if values and None not in values else None
+    totals["local_tokens"] = (
+        totals["local_prompt_tokens"] + totals["local_completion_tokens"] if calls else None
+    )
+    return totals
+
+
 def _totals(rows, wall_seconds, scripted, simulated_drex):
     decisions = [row["decision"] for row in rows]
     tokens = sum(row["total_tokens"] for row in rows)
     has_mock = scripted or (simulated_drex and decisions[0]["arm"] == "drex")
     selection_tokens = sum(d["input_tokens"] + d["output_tokens"] for d in decisions)
     return {
+        **_local_totals(rows),
         "passed": sum(row["passed"] for row in rows),
         "strategy_followed": sum(row["strategy_followed"] for row in rows),
         "coding_requests": sum(row["steps"] for row in rows),
@@ -92,6 +112,43 @@ def _markdown(report):
     for arm in ARMS:
         choices = " → ".join(r["decision"]["choice"] for r in report["episodes"][arm])
         lines.append(f"- **{arm}** — {choices}")
+    if report["generator_mode"] == "local":
+        lines.extend(
+            [
+                "",
+                "## Local coding model including its strategy calls",
+                "",
+                "| Selector | Input tokens | Output tokens | Reasoning tokens | Prefill s | Decode s | Request s |",
+                "|---|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for arm in ARMS:
+            totals = report["totals"][arm]
+            cells = []
+            for field in (
+                "prompt_tokens",
+                "completion_tokens",
+                "reasoning_tokens",
+                "prefill_ms",
+                "decode_ms",
+                "request_ms",
+            ):
+                value = totals[f"local_{field}"]
+                cells.append(
+                    "—"
+                    if value is None
+                    else f"{value / 1000:.2f}"
+                    if field.endswith("_ms")
+                    else str(value)
+                )
+            lines.append(f"| {arm} | " + " | ".join(cells) + " |")
+        lines.extend(
+            [
+                "",
+                "Decode time covers all generated tokens. Separate thinking time is unavailable.",
+                "Reasoning tokens, when reported, are included in output tokens.",
+            ]
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -116,6 +173,7 @@ def compare(output: Path, seed: int, profile: str, generator: LocalGenerator | N
         "library_initially_empty": True,
         "sandbox": "docker" if docker_image() else "trusted-fixtures",
         "action_limits": {task.task_id: task.step_limit for task in tasks},
+        "coding_budget": generator.coding_budget if generator else None,
         "drex": "simulated" if simulated else MODEL,
         "instance_id": name,
         "order": order,
@@ -133,10 +191,15 @@ def compare(output: Path, seed: int, profile: str, generator: LocalGenerator | N
                 strategy = Strategy(
                     arm, generator or ScriptedGenerator(task), selector if arm == "drex" else None
                 )
+                if generator:
+                    generator.calls.clear()
                 started = time.monotonic()
                 row = run_task(task, model, library, dest, enable_confidence=False, strategy=strategy)
                 row["elapsed_seconds"] = round(time.monotonic() - started, 6)
+                if generator:
+                    row["local_calls"] = list(generator.calls)
                 rows.append(row)
+                path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
                 if row.get("invalid"):
                     raise ValueError(f"Invalid {arm} episode {task.task_id}. See trace.")
             report["totals"][arm] = _totals(rows, time.monotonic() - start, generator is None, simulated)
@@ -159,11 +222,16 @@ def compare(output: Path, seed: int, profile: str, generator: LocalGenerator | N
 @click.option(
     "--local-port", type=click.IntRange(1, 65535), help="Loopback chat server port (default 8080)."
 )
+@click.option(
+    "--coding-budget",
+    type=click.IntRange(min=1),
+    help="Local coding output tokens per task (2048 max per turn when set).",
+)
 @click.option("--allow-nace", is_flag=True, help="Request live Nace approval with a local generator.")
 @click.option("--max-requests", type=click.IntRange(1, 3), help="Nace only. Must equal 3.")
 @click.option("--max-cost", help="Estimated Nace USD limit.")
 def compare_strategies(
-    output_dir, seed, profile, local_model, local_port, allow_nace, max_requests, max_cost
+    output_dir, seed, profile, local_model, local_port, coding_budget, allow_nace, max_requests, max_cost
 ):
     """Run t05–t07 with generator, Drex and heuristic selection. Default to fully simulated."""
     if output_dir.exists():
@@ -179,10 +247,16 @@ def compare_strategies(
         raise click.UsageError("Nace limits require --allow-nace.")
     if local_port is not None and not local_model:
         raise click.UsageError("A local port requires --local-model.")
+    if coding_budget is not None and not local_model:
+        raise click.UsageError("A coding budget requires --local-model.")
     if local_model and not docker_image():
         raise click.UsageError("A local coding model requires Docker.")
     try:
-        generator = LocalGenerator(local_model, local_port or 8080) if local_model else None
+        generator = (
+            LocalGenerator(local_model, local_port or 8080, coding_budget=coding_budget)
+            if local_model
+            else None
+        )
         selector = NaceSession(max_requests, limit) if allow_nace else SimulatedDrex()
         compare(output_dir, seed, profile, generator, selector)
     except (DecisionError, SandboxError, ValueError, OSError) as exc:

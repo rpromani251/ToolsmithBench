@@ -176,6 +176,7 @@ class LLMResponse:
     completion_tokens: int
     reasoning_tokens: int = 0
     latency_seconds: float = 0.0
+    generation_error: str | None = None
 
 
 class LLMAdapter:
