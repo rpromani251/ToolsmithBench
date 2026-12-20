@@ -107,6 +107,13 @@ def parse_confidence(text: str) -> int | None:
     return None
 
 
+def _library_task_id(task_spec: TaskSpec) -> str:
+    """Distinguish generated instances without changing the task ID in reports."""
+    if task_spec.instance_id:
+        return f"{task_spec.task_id}@{task_spec.instance_id}"
+    return task_spec.task_id
+
+
 def run_task(
     task_spec: TaskSpec,
     model: str,
@@ -159,10 +166,11 @@ def _run_task_inner(
 ) -> dict[str, Any]:
     lib_available = library is not None and task_spec.tool_library_enabled
 
-    # Mount library if enabled
+    # Keep the pre-task inventory even if a tool is revised during this episode.
+    mounted_names = set()
     if lib_available:
-        library.mount_to(workspace)
-        trace.log("library_mounted", {"tool_count": library.tool_count()})
+        mounted_names = set(library.mount_to(workspace)["mounted"])
+        trace.log("library_mounted", {"tool_count": len(mounted_names)})
 
     # Select tool set based on library availability
     tools = AGENT_TOOLS if lib_available else AGENT_TOOLS_NO_LIBRARY
@@ -408,13 +416,12 @@ def _run_task_inner(
 
     # Check for tool reuse and inspiration by scanning workspace + traces
     if lib_available and library:
-        reuse = library.scan_workspace_reuse(workspace, task_spec.task_id, inline_imports=inline_imports)
+        reuse = library.scan_workspace_reuse(
+            workspace, _library_task_id(task_spec),
+            inline_imports=inline_imports, mounted_names=mounted_names,
+        )
         tools_reused = reuse["tools_reused"]
-        previous = {
-            entry["name"] for entry in library.snapshot()["tools"]
-            if entry["created_by_task"] != task_spec.task_id
-        }
-        tools_inspired = len((references & previous).difference(reuse["tool_names"]))
+        tools_inspired = len((references & mounted_names).difference(reuse["tool_names"]))
 
     # Run verifier
     verifier = ScriptVerifier()
@@ -491,7 +498,7 @@ def _dispatch_action(
                 tags=args.get("tags", []),
                 test_code=args.get("test_code"),
                 example_usage=args.get("example_usage"),
-                created_by_task=task_spec.task_id,
+                created_by_task=_library_task_id(task_spec),
             )
             return result
         return {"error": "Tool library not available for this task."}

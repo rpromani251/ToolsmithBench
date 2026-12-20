@@ -60,6 +60,72 @@ def encode_exo(variables: list[int]) -> list[list[int]]:
 NO_TEST = None
 
 
+@pytest.mark.parametrize("source", ["", " \n\t", "# TODO: test this later\n"])
+def test_empty_test_is_unverified(lib, source):
+    result = lib.register("sample", GOOD_TOOL, "example", test_code=source)
+    assert result["registered"] == "sample"
+    assert not result["verified"]
+    assert result["verification_attempts"] == 0
+    assert not lib.snapshot()["tools"][0]["tested"]
+
+
+def test_verification_stages_indirect_dependencies(lib):
+    lib.register("base", "n = 2", "base")
+    lib.register("middle", "from library.base.tool import n\nm = n + 1", "middle")
+    result = lib.register("outer", "from library.middle.tool import m\ny = m * 2",
+                          "outer", test_code="from tool import y\nassert y == 6")
+    assert result.get("verified"), result
+    assert result["depends_on"] == ["middle"]
+
+
+@pytest.mark.parametrize("content", [
+    '{"tools": [', '{}', '{"tools": {}}', '{"tools":[{}]}', '[]',
+    '{"tools":[{"name":"same"},{"name":"same"}]}',
+    '{"tools":[]}', '{"schema_version":99,"tools":[{"name":"original"}]}',
+])
+def test_bad_manifest_never_resets_library(lib, content):
+    lib.register("original", GOOD_TOOL, "original")
+    path = lib.library_dir / "manifest.json"
+    path.write_text(content)
+    with pytest.raises(ValueError, match="manifest"):
+        lib.register("other", GOOD_TOOL, "other")
+    assert path.read_text() == content
+    assert not (lib.library_dir / "tools" / "other").exists()
+
+
+def test_missing_manifest_with_existing_tools(lib):
+    lib.register("original", GOOD_TOOL, "original")
+    path = lib.library_dir / "manifest.json"
+    path.unlink()
+    with pytest.raises(ValueError, match="manifest"):
+        ToolLibrary(lib.library_dir)
+    assert not path.exists()
+
+
+def test_failed_manifest_write_preserves_previous_index(lib, monkeypatch):
+    lib.register("original", GOOD_TOOL, "original")
+    path = lib.library_dir / "manifest.json"
+    original = path.read_bytes()
+
+    def interrupted(data, handle, **kwargs):
+        handle.write("{")
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(json, "dump", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        lib.record_reuse("original", "later")
+    assert path.read_bytes() == original
+
+
+def test_prior_tool_updated_after_mount_still_counts(lib, tmp_path):
+    lib.register("sample", GOOD_TOOL, "original", created_by_task="first")
+    ws = tmp_path / "workspace"
+    lib.mount_to(ws)
+    (ws / "use.py").write_text("import library.sample.tool")
+    lib.register("sample", GOOD_TOOL, "edited", created_by_task="second")
+    assert lib.scan_workspace_reuse(ws, "second")["tool_names"] == ["sample"]
+
+
 # ===========================================================================
 # 1. Verification Gate
 # ===========================================================================

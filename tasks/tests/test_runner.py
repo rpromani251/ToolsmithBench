@@ -92,6 +92,35 @@ def test_source_read_is_inspiration_only(library, simulate):
     assert (scores["tools_reused"], scores["tools_inspired"]) == (0, 1)
 
 
+@pytest.mark.parametrize("action,expected", [
+    (("write_file", {"path": "solve.py", "content": "import library.foo.tool"}), (1, 0)),
+    (("read_file", {"path": "library/foo/tool.py"}), (0, 1)),
+])
+def test_registration_update_keeps_mounted_evidence(library, simulate, action, expected):
+    library.register("foo", "x=1", "old", created_by_task="previous")
+    update = ("register_tool", {"name": "foo", "description": "edited", "code": "x=2"})
+    scores, _, _ = simulate(reply(action, update, SUBMIT))
+    assert (scores["tools_reused"], scores["tools_inspired"]) == expected
+
+
+def test_reuse_tracks_distinct_instances_of_one_task(library, tmp_path, monkeypatch):
+    task = load_task(TASK)
+    register = ("register_tool", {"name": "foo", "description": "helper", "code": "x=1"})
+    use = ("write_file", {"path": "solve.py", "content": "import library.foo.tool"})
+    replies = iter([reply(register, use, SUBMIT), reply(use, SUBMIT), reply(use, SUBMIT)])
+    monkeypatch.setattr(runner.LLMAdapter, "chat", lambda *a, **kw: next(replies))
+    counts = []
+    for instance in ("standard-1", "standard-2", "standard-3"):
+        task.instance_id = instance
+        scores = runner.run_task(task, "offline", library, tmp_path, False)
+        assert scores["task_id"] == task.task_id
+        counts.append(scores["tools_reused"])
+    assert counts == [0, 1, 1]
+    entry, = library.snapshot()["tools"]
+    assert entry["times_reused"] == 2
+    assert len(set(entry["reused_in_tasks"])) == 2
+
+
 def assert_complete(messages):
     pending = set()
     for message in messages:

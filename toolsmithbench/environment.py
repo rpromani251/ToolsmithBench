@@ -130,12 +130,14 @@ class DirectoryEnvironment(Environment):
     def read_file(self, path: str) -> dict[str, Any]:
         try:
             resolved = self._resolve_safe(path)
-            content = resolved.read_text()
+            content = resolved.read_text(encoding="utf-8")
             if len(content) > 50_000:
                 content = content[:50_000] + "\n... [truncated at 50000 chars]"
             return {"content": content, "path": path}
         except FileNotFoundError:
             return {"error": f"File not found: {path}"}
+        except OSError as e:
+            return {"error": f"Cannot read {path}: {e.strerror}"}
         except ValueError as e:
             return {"error": str(e)}
 
@@ -143,8 +145,10 @@ class DirectoryEnvironment(Environment):
         try:
             resolved = self._resolve_safe(path)
             resolved.parent.mkdir(parents=True, exist_ok=True)
-            resolved.write_text(content)
-            return {"written": path, "bytes": len(content)}
+            written = resolved.write_bytes(content.encode("utf-8"))
+            return {"written": path, "bytes": written}
+        except OSError as e:
+            return {"error": f"Cannot write {path}: {e.strerror}"}
         except ValueError as e:
             return {"error": str(e)}
 
