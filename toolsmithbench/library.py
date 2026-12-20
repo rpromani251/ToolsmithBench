@@ -124,6 +124,8 @@ class ToolLibrary:
         self._embedding_backend: str | None = None
 
         if not self._manifest_path.exists():
+            if any(self._tools_dir.glob("*/tool.py")):
+                raise ValueError(f"Missing manifest for existing tools: {self._manifest_path}")
             self._write_manifest(self._empty_manifest())
         else:
             self._read_manifest()
@@ -147,41 +149,46 @@ class ToolLibrary:
 
     def _read_manifest(self) -> dict[str, Any]:
         try:
-            with open(self._manifest_path) as handle:
+            with self._manifest_path.open(encoding="utf-8") as handle:
                 raw = json.load(handle)
-        except Exception:
-            raw = self._empty_manifest()
-        normalized = self._normalize_manifest(raw)
+            normalized = self._normalize_manifest(raw)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"Invalid library manifest {self._manifest_path}: {exc}") from exc
         if normalized != raw:
             self._write_manifest(normalized)
         return normalized
 
     def _write_manifest(self, data: dict[str, Any]) -> None:
-        with open(self._manifest_path, "w") as handle:
-            json.dump(data, handle, indent=2)
+        # Replace only after a complete write on the same filesystem.
+        with tempfile.TemporaryDirectory(dir=self.library_dir) as tmp:
+            staged = Path(tmp) / "manifest.json"
+            with staged.open("w", encoding="utf-8") as handle:
+                json.dump(data, handle, indent=2)
+            staged.replace(self._manifest_path)
 
     def _normalize_manifest(self, manifest: dict[str, Any]) -> dict[str, Any]:
-        tools = manifest.get("tools", [])
-        if not isinstance(tools, list):
-            tools = []
-
-        known_tool_names = {
-            str(entry.get("name", "")).strip()
-            for entry in tools
-            if str(entry.get("name", "")).strip()
-        }
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("tools"), list):
+            raise TypeError("expected a list of tools")
+        if manifest.get("schema_version", 1) not in (1, 2):
+            raise ValueError("unsupported schema version")
+        tools = manifest["tools"]
+        known_tool_names = set()
+        for entry in tools:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not self._NAME_RE.fullmatch(name):
+                raise ValueError("invalid tool name")
+            if name in known_tool_names:
+                raise ValueError(f"duplicate tool {name}")
+            known_tool_names.add(name)
+        for source in self._tools_dir.glob("*/tool.py"):
+            if source.parent.name not in known_tool_names:
+                raise ValueError(f"unindexed tool {source.parent.name}")
 
         normalized_tools: list[dict[str, Any]] = []
-        seen: set[str] = set()
         for raw_entry in tools:
             entry = self._normalize_tool_entry(raw_entry, known_tool_names)
             name = entry["name"]
-            if not name:
-                continue
-            if name in seen:
-                normalized_tools = [tool for tool in normalized_tools if tool["name"] != name]
             normalized_tools.append(entry)
-            seen.add(name)
             self._attempt_counters[name] = max(
                 self._attempt_counters.get(name, 0),
                 int(entry.get("verification_attempts", 0) or 0),
@@ -930,6 +937,12 @@ class ToolLibrary:
         test_passed = False
         verification: VerificationResult | None = None
 
+        # Blank and comment-only scripts exit successfully without running a test.
+        if test_code is not None and not any(
+            line.strip() and not line.lstrip().startswith("#") for line in test_code.splitlines()
+        ):
+            test_code = None
+
         self._emit_trace("tool_verification_started", {
             "tool_name": name,
             "has_tests": bool(test_code),
@@ -938,7 +951,13 @@ class ToolLibrary:
 
         if test_code is not None:
             attempt += 1
-            verification = self._verify_tool(name, code, test_code, combined_depends)
+            # Stage the complete import chain, but persist direct dependencies only.
+            staged_deps = set(combined_depends) & available_tool_names
+            for dep in combined_depends:
+                transitive, dep_warnings = self._resolve_transitive_dependencies(dep, manifest)
+                staged_deps.update(transitive)
+                warnings.extend(dep_warnings)
+            verification = self._verify_tool(name, code, test_code, sorted(staged_deps))
             self._emit_trace("tool_verification_result", {
                 "tool_name": name,
                 "passed": verification.passed,
@@ -1346,11 +1365,15 @@ class ToolLibrary:
 
     def scan_workspace_reuse(
         self, workspace: Path, task_id: str, *, inline_imports: set[str] | None = None,
+        mounted_names: set[str] | None = None,
     ) -> dict[str, Any]:
-        candidates = {
-            entry["name"] for entry in self._read_manifest()["tools"]
-            if entry["created_by_task"] != task_id
-        }
+        # Updates change the manifest, while the workspace keeps the prior version.
+        candidates = mounted_names
+        if candidates is None:
+            candidates = {
+                entry["name"] for entry in self._read_manifest()["tools"]
+                if any(v["created_by_task"] != task_id for v in entry["version_history"])
+            }
         used = candidates.intersection(inline_imports or ())
         for path in workspace.rglob("*"):
             if path.relative_to(workspace).parts[0] == "library" or not path.is_file():

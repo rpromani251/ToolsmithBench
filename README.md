@@ -263,6 +263,17 @@ The library (`library.py`, ~1500 lines) provides 7 features:
 | **Semantic search** | Embedding or tag retrieval through the Python API only |
 | **Composition guide** | Auto-generated dependency chains + import templates |
 
+Verification stages the entire dependency chain. Omitted, blank and comment-only
+test scripts leave a tool unverified. A passing script only establishes that the
+supplied checks completed successfully. The library replaces its manifest
+atomically and stops on an unreadable or invalid index. If the index is missing
+or omits existing tools, restore a consistent library backup before continuing.
+
+The runner uses the tools mounted at the start of the episode for both reuse
+and inspiration, even when the agent registers a newer version mid-task.
+Generated instances use `task_id@instance_id` in the library's authorship and
+reuse records. Score reports retain the separate task and instance fields.
+
 Reuse counts distinct prior-task or seed tools with import evidence outside the mounted
 library. The scanner recognizes explicit `library` imports, literal dynamic imports,
 and common `python -c` and Python here-document commands. It analyzes commands

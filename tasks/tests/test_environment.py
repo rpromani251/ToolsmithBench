@@ -41,6 +41,23 @@ def test_sibling_prefix_escape(directory):
     assert not (directory.workspace.parent / "workspace_extra").exists()
 
 
+def test_reading_a_directory_returns_an_action_error(directory):
+    assert "error" in directory.read_file(".")
+
+
+def test_writing_below_a_file_returns_an_action_error(directory):
+    directory.write_file("file", "untouched")
+    assert "error" in directory.write_file("file/child", "data")
+    assert directory.read_file("file")["content"] == "untouched"
+
+
+def test_write_reports_utf8_bytes(directory):
+    content = "café 🌐\n"
+    result = directory.write_file("note.txt", content)
+    assert result["bytes"] == len((directory.workspace / "note.txt").read_bytes())
+    assert directory.read_file("note.txt")["content"] == content
+
+
 def test_registration_tests_get_private_home(directory, tmp_path):
     lib = ToolLibrary(tmp_path / "lib")
     result = lib.register("check", "x=1", "test", test_code=(
